@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <title>daily darts — franky campuzano</title>
+  <meta name="description" content="A minimal daily five-round darts series on a regulation bristle board: High Three, Three Targets, Cricket, Checkout, and Bullseye.">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://frankycampuzano.com/darts/">
+  <meta property="og:title" content="daily darts — franky campuzano">
+  <meta property="og:description" content="Five daily darts challenges. Aim, time your release, chase 500.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Crimson+Text:ital,wght@0,400;0,600;1,400&family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="/darts/style.css">
+</head>
+<body>
+  <div class="shell">
+    <!-- Minimal Header -->
+    <header class="topbar">
+      <div class="brand">
+        <a href="/" class="back-link" aria-label="Back to franky campuzano">&larr;</a>
+        <h1 class="title">daily darts</h1>
+        <span class="edition" id="edition-tag"></span>
+      </div>
+
+      <div class="top-actions">
+        <button type="button" id="mode-switch-btn" class="ghost-pill" aria-label="Switch between Daily 5 and 501">501</button>
+        <button type="button" id="summary-open-btn" class="ghost-pill" hidden>Results</button>
+        <button type="button" id="sound-toggle" class="icon-btn" aria-label="Toggle sound" aria-pressed="true" title="Sound">
+          <svg class="icon-on" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+          </svg>
+          <svg class="icon-off" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <line x1="22" y1="9" x2="16" y2="15"></line>
+            <line x1="16" y1="9" x2="22" y2="15"></line>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- 5-Game Minimal Progress Strip (Daily only) -->
+    <section class="progress-bar" id="series-strip" aria-label="Daily 5-game progress">
+      <div class="progress-segments" id="series-steps"></div>
+      <span class="progress-total"><span id="daily-total-score">0</span><span class="muted">/500</span></span>
+    </section>
+
+    <!-- Compact Active Game Info -->
+    <section class="round-header" aria-label="Current challenge">
+      <div class="round-title-row">
+        <h2 class="round-title" id="game-title">I. High Three</h2>
+        <div class="round-score" id="metric-main-value">0</div>
+      </div>
+      <div class="objective-line" id="objective-line"></div>
+    </section>
+
+    <!-- Centerpiece Dartboard -->
+    <main class="board-area">
+      <div class="board-frame" id="board-frame">
+        <canvas id="dartboard-canvas" aria-label="Interactive dartboard. Touch or click, hold, and release when the ring aligns."></canvas>
+
+        <div class="callout" id="hit-callout" aria-live="polite" aria-atomic="true">
+          <span class="callout-label" id="callout-label"></span>
+          <span class="callout-sub" id="callout-sub"></span>
+        </div>
+      </div>
+    </main>
+
+    <!-- Thumb-Zone Bottom Dock -->
+    <footer class="dock">
+      <!-- Active Play Dock -->
+      <div class="dock-play" id="dock-play">
+        <div class="visit-slots" id="visit-slots"></div>
+        <div class="dock-meta">
+          <div class="dart-pips" id="darts-remaining" aria-label="Darts remaining"></div>
+          <div class="dock-status" id="turn-status">Visit 1</div>
+          <div class="dock-right-actions" id="dock-right-actions">
+            <button type="button" id="undo-btn" class="inline-action" hidden disabled>Undo</button>
+            <button type="button" id="free-reset-btn" class="inline-action" hidden>Reset</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Round Complete Dock (Daily between rounds) -->
+      <div class="dock-complete" id="round-complete-card" hidden>
+        <div class="rc-left">
+          <div class="rc-top">
+            <span class="rc-pts" id="rc-headline">+84</span>
+            <span class="medal-pips" id="rc-pips" aria-label="Rating"></span>
+          </div>
+          <p class="rc-detail" id="rc-detail"></p>
+        </div>
+        <button type="button" id="rc-next-btn" class="primary-pill">Next &rarr;</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Daily Summary Modal -->
+  <div class="modal-backdrop" id="summary-modal" hidden role="dialog" aria-modal="true" aria-labelledby="summary-title">
+    <div class="modal-card">
+      <div class="modal-eyebrow" id="summary-eyebrow">Daily Darts</div>
+      <h2 class="modal-title" id="summary-title">0 / 500</h2>
+      <p class="modal-subtitle" id="summary-subtitle"></p>
+
+      <div class="summary-list" id="summary-breakdown"></div>
+
+      <div class="summary-meta-line" id="summary-stats"></div>
+
+      <div class="modal-actions">
+        <button type="button" id="share-result-btn" class="primary-pill full">Copy Result</button>
+        <button type="button" id="replay-daily-btn" class="secondary-pill full">Replay</button>
+      </div>
+
+      <div class="modal-foot">
+        <span class="countdown" id="next-daily-countdown">Next in 00:00:00</span>
+        <button type="button" id="close-summary-btn" class="inline-action">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 501 Win Modal -->
+  <div class="modal-backdrop" id="free-win-modal" hidden role="dialog" aria-modal="true" aria-labelledby="free-win-title">
+    <div class="modal-card">
+      <div class="modal-eyebrow">Game Shot</div>
+      <h2 class="modal-title" id="free-win-title">501 Complete</h2>
+      <p class="modal-subtitle" id="free-win-summary"></p>
+      <div class="summary-meta-line" id="free-win-stats"></div>
+      <div class="modal-actions">
+        <button type="button" id="free-play-again-btn" class="primary-pill full">Play Again</button>
+        <button type="button" id="free-dismiss-btn" class="secondary-pill full">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/darts/main.js"></script>
+</body>
+</html>
