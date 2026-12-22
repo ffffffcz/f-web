@@ -6,6 +6,7 @@ function defaultStore() {
   return {
     soundEnabled: true,
     doubleOut: true,
+    theme: 'christmas',
     streak: 0,
     bestStreak: 0,
     bestDailyScore: 0,

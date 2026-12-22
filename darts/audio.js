@@ -134,6 +134,57 @@ class SoundEngine {
     });
   }
 
+  playDrink() {
+    const ctx = this._ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Subtle glass clink
+    this._playTone(ctx, 1880, now + 0.05, 0.14, 0.045, 'sine');
+    this._playTone(ctx, 2820, now + 0.055, 0.1, 0.028, 'sine');
+
+    // Three bubbly low-mid glugs as monkey drinks
+    for (let i = 0; i < 3; i++) {
+      const t = now + 0.32 + i * 0.24;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(160 + i * 16, t);
+      osc.frequency.exponentialRampToValueAtTime(340 + i * 20, t + 0.09);
+      osc.frequency.exponentialRampToValueAtTime(140, t + 0.17);
+
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.11, t + 0.045);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.19);
+    }
+
+    // Setting glass back on wood bar
+    this._playTone(ctx, 145, now + 1.15, 0.09, 0.09, 'triangle');
+  }
+
+  playHiccup() {
+    const ctx = this._ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(240, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.065);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.055, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.09);
+  }
+
   _playTone(ctx, freq, startTime, duration, peakGain, type = 'sine') {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();

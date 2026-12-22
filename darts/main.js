@@ -13,6 +13,7 @@ import {
 } from '/darts/daily.js';
 import { sound } from '/darts/audio.js';
 import { getActiveStreak, loadStore, recordDailyGameResult, saveStore } from '/darts/storage.js';
+import { getBeerLevel, getThemeForDate } from '/darts/themes.js';
 
 // ---- DOM References ----
 const boardFrame = document.getElementById('board-frame');
@@ -27,6 +28,7 @@ const seriesStepsEl = document.getElementById('series-steps');
 const dailyTotalScoreEl = document.getElementById('daily-total-score');
 
 const gameTitleEl = document.getElementById('game-title');
+const beerTagEl = document.getElementById('beer-tag');
 const metricMainValueEl = document.getElementById('metric-main-value');
 const objectiveLineEl = document.getElementById('objective-line');
 
@@ -66,8 +68,9 @@ const freePlayAgainBtn = document.getElementById('free-play-again-btn');
 const freeDismissBtn = document.getElementById('free-dismiss-btn');
 
 // ---- Core Instances & State ----
-const renderer = new DartboardRenderer(canvas);
 const store = loadStore();
+const activeTheme = getThemeForDate();
+const renderer = new DartboardRenderer(canvas, activeTheme);
 const todayKey = getLocalDateKey();
 const dailySeries = buildDailySeries(todayKey);
 
@@ -77,10 +80,12 @@ editionTag.textContent = `#${dailySeries.edition}`;
 
 const state = {
   playMode: 'daily', // 'daily' | '501'
+  themeId: activeTheme,
   hasThrownOnce: false,
   calloutTimer: null,
   visitClearTimer: null,
   isBoardLocked: false,
+  nextHiccupAt: 0,
 
   daily: {
     practiceReplay: false,
@@ -94,6 +99,7 @@ const state = {
     score: 501,
     visitStartScore: 501,
     doubleOut: store.doubleOut,
+    beerCount: 1,
     visitDarts: [],
     totalDarts: 0,
     totalPoints: 0,
@@ -121,6 +127,17 @@ const state = {
   },
 };
 
+function getCurrentBeerCount() {
+  if (state.playMode === 'daily') {
+    return Math.max(1, Math.min(5, state.daily.currentIndex + 1));
+  }
+  return state.free.beerCount;
+}
+
+function getCurrentBeerLevel() {
+  return getBeerLevel(getCurrentBeerCount());
+}
+
 // ---- Helpers ----
 function gaussianRandom() {
   let u = 0;
@@ -137,7 +154,7 @@ function showCallout(label, sub = '', accent = '') {
   hitCallout.className = 'callout visible' + (accent ? ` accent-${accent}` : '');
   state.calloutTimer = setTimeout(() => {
     hitCallout.classList.remove('visible');
-  }, 1450);
+  }, 1500);
 }
 
 function renderPipsHTML(pips) {
@@ -167,6 +184,15 @@ function clearPendingTimers() {
   }
 }
 
+function scheduleNextHiccup(now) {
+  const lvl = getCurrentBeerLevel();
+  if (lvl.hiccupInterval > 0) {
+    state.nextHiccupAt = now + (lvl.hiccupInterval * 0.75 + Math.random() * lvl.hiccupInterval * 0.6) * 1000;
+  } else {
+    state.nextHiccupAt = 0;
+  }
+}
+
 // ---- Daily Series Engine ----
 function initDailyFromStore() {
   const savedDay = store.days[todayKey];
@@ -175,14 +201,14 @@ function initDailyFromStore() {
     state.daily.results = [...savedDay.results];
     const firstIncomplete = state.daily.results.findIndex(r => !r);
     if (firstIncomplete === -1) {
-      initDailyRound(4, true);
+      initDailyRound(4, true, false);
       openSummaryModal();
       return;
     }
-    initDailyRound(firstIncomplete, false);
+    initDailyRound(firstIncomplete, false, false);
   } else {
     state.daily.results = [null, null, null, null, null];
-    initDailyRound(0, false);
+    initDailyRound(0, false, false);
   }
 }
 
@@ -191,10 +217,10 @@ function startDailyPracticeReplay() {
   state.playMode = 'daily';
   state.daily.practiceReplay = true;
   state.daily.results = [null, null, null, null, null];
-  initDailyRound(0, false);
+  initDailyRound(0, false, false);
 }
 
-function initDailyRound(index, alreadyCompleted = false) {
+function initDailyRound(index, alreadyCompleted = false, playDrinkIntermission = false) {
   clearPendingTimers();
   renderer.clearDarts(false);
 
@@ -221,6 +247,28 @@ function initDailyRound(index, alreadyCompleted = false) {
 
   state.daily.roundData = rd;
   state.isBoardLocked = alreadyCompleted;
+
+  const newBeerCount = index + 1;
+  const lvl = getBeerLevel(newBeerCount);
+
+  if (playDrinkIntermission && !alreadyCompleted && newBeerCount > 1) {
+    // Keep prior beer level during lift, then transition to new buzz as monkey finishes gulp!
+    renderer.setBeerCount(Math.max(1, newBeerCount - 1));
+    renderer.setHasDartInHand(false);
+    sound.playDrink();
+    showCallout(lvl.toast, 'Another round at the bar', 'brass');
+    renderer.triggerDrinkAnimation(newBeerCount, () => {
+      renderer.setHasDartInHand(true);
+      scheduleNextHiccup(performance.now());
+      updateBoardHighlights();
+      renderAllUI();
+    });
+  } else {
+    renderer.setBeerCount(newBeerCount);
+    renderer.setHasDartInHand(!alreadyCompleted);
+    scheduleNextHiccup(performance.now());
+  }
+
   updateBoardHighlights();
   renderAllUI();
 }
@@ -268,7 +316,6 @@ function updateBoardHighlights() {
     return;
   }
 
-  // 501 mode
   if (!state.free.won) {
     const dartsLeftInVisit = 3 - state.free.visitDarts.length;
     const route = getCheckoutRoute(state.free.score, dartsLeftInVisit || 3, state.free.doubleOut);
@@ -416,6 +463,7 @@ function handleDailyDartLanded(hit) {
   if (finishedRound) {
     finishDailyRound();
   } else {
+    renderer.setHasDartInHand(true);
     if (game.maxDarts === 6 && rd.darts.length === 3) {
       rd.awaitingVisitClear = true;
       state.visitClearTimer = setTimeout(() => {
@@ -453,6 +501,7 @@ function finishDailyRound() {
 
   state.daily.roundComplete = true;
   state.isBoardLocked = true;
+  renderer.setHasDartInHand(false);
   state.daily.results[game.index] = result;
 
   if (!state.daily.practiceReplay) {
@@ -477,7 +526,7 @@ function advanceDailyRound() {
   if (state.playMode !== 'daily') return;
   const nextIdx = state.daily.results.findIndex(r => !r);
   if (nextIdx === -1) openSummaryModal();
-  else initDailyRound(nextIdx, false);
+  else initDailyRound(nextIdx, false, true);
 }
 
 // ---- Free Play 501 Engine ----
@@ -490,6 +539,7 @@ function init501Mode() {
     score: 501,
     visitStartScore: 501,
     doubleOut: store.doubleOut,
+    beerCount: state.free.beerCount || 1,
     visitDarts: [],
     totalDarts: 0,
     totalPoints: 0,
@@ -498,6 +548,9 @@ function init501Mode() {
     won: false,
     awaitingPull: false,
   };
+  renderer.setBeerCount(state.free.beerCount);
+  renderer.setHasDartInHand(true);
+  scheduleNextHiccup(performance.now());
   updateBoardHighlights();
   renderAllUI();
 }
@@ -539,6 +592,7 @@ function handleFreeDartLanded(hit) {
     f.bestVisit = Math.max(f.bestVisit, visitSum);
     f.won = true;
     state.isBoardLocked = true;
+    renderer.setHasDartInHand(false);
     showCallout('GAME SHOT!', hit.shortLabel, 'green');
     setTimeout(() => {
       if (state.playMode === '501' && state.free.won) openFreeWinModal(hit.shortLabel);
@@ -591,14 +645,15 @@ function undoFreeDart() {
   const prev = state.free.undoStack.pop();
   Object.assign(state.free, prev);
   state.isBoardLocked = prev.won;
+  renderer.setHasDartInHand(!prev.won);
   renderer.clearDarts(false);
   for (const d of state.free.visitDarts) {
     if (d.hit) {
       renderer.embeddedDarts.push({
         nx: d.hit.nx,
         ny: d.hit.ny,
-        tiltAngle: -0.32,
-        flightColor: '#b92b27',
+        tiltX: 0,
+        tiltY: -0.055,
         landTime: 0,
       });
     }
@@ -607,9 +662,9 @@ function undoFreeDart() {
   renderAllUI();
 }
 
-// ---- Aiming, Sway & Touch-First Throw Physics ----
+// ---- Aiming, Drunk Sway & Touch-First Throw Physics ----
 function canAcceptThrow() {
-  if (state.isBoardLocked || renderer.flyingDart) return false;
+  if (state.isBoardLocked || renderer.flyingDart || renderer.isDrinking()) return false;
   if (state.playMode === 'daily') {
     if (state.daily.roundComplete) return false;
     const game = dailySeries.games[state.daily.currentIndex];
@@ -622,20 +677,23 @@ function canAcceptThrow() {
 
 function computeThrowLanding() {
   const inp = state.input;
+  const lvl = getCurrentBeerLevel();
   const elapsedMs = performance.now() - inp.chargeStart;
   const ringError = Math.abs(inp.ringRatio - 1.0);
   const quickTap = elapsedMs < 85;
 
+  // Slightly looser natural grouping as pints climb, still rewards clean sweet-spot timing
+  const beerSpreadBonus = (lvl.beers - 1) * 0.0045;
   let sigma;
   let dropY = 0;
 
   if (quickTap) {
-    sigma = 0.088;
+    sigma = 0.09 + beerSpreadBonus;
     dropY = 0.045;
   } else if (inp.sweetSpot) {
-    sigma = 0.0115 + inp.fatigue * 0.015;
+    sigma = 0.0115 + beerSpreadBonus + inp.fatigue * 0.015;
   } else {
-    sigma = 0.02 + Math.min(1.6, ringError) * 0.044 + inp.fatigue * 0.025;
+    sigma = 0.02 + beerSpreadBonus + Math.min(1.6, ringError) * 0.046 + inp.fatigue * 0.025;
     if (inp.ringRatio > 1.35) {
       dropY = (inp.ringRatio - 1.35) * 0.022;
     }
@@ -686,11 +744,9 @@ function releaseThrow() {
 function updatePointerCoords(e) {
   const isTouch = e.pointerType === 'touch';
   state.input.isTouch = isTouch;
-  // Offset reticle well above thumb on touch devices so the target stays 100% unobstructed
-  const yOffset = isTouch ? -56 : 0;
+  const yOffset = isTouch ? -52 : 0;
   const pos = renderer.screenToBoard(e.clientX, e.clientY, yOffset);
 
-  // Allow touch user to cancel a throw by sliding finger well below the board
   if (isTouch && state.input.charging) {
     const rect = canvas.getBoundingClientRect();
     state.input.cancelledOffBoard = e.clientY > rect.bottom + 36;
@@ -718,6 +774,11 @@ canvas.addEventListener('pointerleave', () => {
 canvas.addEventListener('pointerdown', e => {
   if (e.button === 2) {
     state.input.charging = false;
+    return;
+  }
+  // Allow tapping during beer gulp animation to finish sip cleanly
+  if (renderer.isDrinking()) {
+    renderer.skipDrinkAnimation();
     return;
   }
   if (!canAcceptThrow()) return;
@@ -796,17 +857,19 @@ function renderAllUI() {
   modeSwitchBtn.textContent = isDaily ? '501' : 'Daily';
   modeSwitchBtn.classList.toggle('active', !isDaily);
 
+  const lvl = getCurrentBeerLevel();
+  beerTagEl.textContent = `Pint ${lvl.beers} · ${lvl.name}`;
+  beerTagEl.classList.toggle('interactive', !isDaily);
+  beerTagEl.title = isDaily ? `Beer ${lvl.beers} of 5` : 'Tap to order another pint';
+
   const officialDone = Boolean(store.days[todayKey] && store.days[todayKey].completed);
   const allDone = state.daily.results.every(Boolean);
   summaryOpenBtn.hidden = !isDaily || (!allDone && !officialDone);
 
   seriesStrip.hidden = !isDaily;
 
-  if (isDaily) {
-    renderDailyUI();
-  } else {
-    render501UI();
-  }
+  if (isDaily) renderDailyUI();
+  else render501UI();
 }
 
 function renderDailyUI() {
@@ -816,7 +879,6 @@ function renderDailyUI() {
   const dartsLeft = Math.max(0, game.maxDarts - dartsUsed);
   const allComplete = state.daily.results.every(Boolean);
 
-  // Progress bar
   const total = state.daily.results.reduce((s, r) => s + (r ? r.points : 0), 0);
   dailyTotalScoreEl.textContent = String(total);
   seriesStepsEl.innerHTML = dailySeries.games
@@ -831,7 +893,6 @@ function renderDailyUI() {
     })
     .join('');
 
-  // Active Game Title & Metric
   gameTitleEl.textContent = `${game.roman}. ${game.title}`;
   const currentRes = state.daily.results[game.index];
 
@@ -890,14 +951,16 @@ function renderDailyUI() {
     objectiveLineEl.innerHTML = `<span class="obj-text">3 darts at center cork</span><span class="obj-right">${closest !== null ? `best ${closest.toFixed(1)}mm` : '0.0mm ideal'}</span>`;
   }
 
-  // Bottom Dock: Active Play vs Round Complete
   if (state.daily.roundComplete && currentRes) {
     dockPlay.hidden = true;
     roundCompleteCard.hidden = false;
     rcHeadline.textContent = `+${currentRes.points} pts`;
     rcPips.innerHTML = renderPipsHTML(currentRes.pips);
     rcDetail.textContent = currentRes.detail;
-    rcNextBtn.textContent = allComplete ? 'Summary →' : `Game ${dailySeries.games[state.daily.results.findIndex(r => !r)].roman} →`;
+    const nextIdx = state.daily.results.findIndex(r => !r);
+    rcNextBtn.textContent = allComplete
+      ? 'Summary →'
+      : `Pint ${nextIdx + 1} · ${dailySeries.games[nextIdx].roman} →`;
   } else {
     dockPlay.hidden = false;
     roundCompleteCard.hidden = true;
@@ -923,13 +986,15 @@ function renderDailyUI() {
       return `<span class="dart-pip${i < dartsLeft ? ' active' : ''}" aria-hidden="true"></span>`;
     }).join('');
 
-    turnStatusEl.textContent = !state.hasThrownOnce
-      ? 'Hold & release on brass ring'
-      : game.maxDarts === 6
-        ? showingVisit2
-          ? 'Visit 2 of 2'
-          : 'Visit 1 of 2'
-        : `${dartsLeft} dart${dartsLeft === 1 ? '' : 's'} left`;
+    turnStatusEl.textContent = renderer.isDrinking()
+      ? 'Having another pint…'
+      : !state.hasThrownOnce
+        ? 'Hold & release on brass ring'
+        : game.maxDarts === 6
+          ? showingVisit2
+            ? 'Visit 2 of 2'
+            : 'Visit 1 of 2'
+          : `${dartsLeft} dart${dartsLeft === 1 ? '' : 's'} left`;
   }
 }
 
@@ -1016,12 +1081,12 @@ function openSummaryModal() {
   summaryTitle.textContent = `${total} / 500`;
   summarySubtitle.textContent =
     total >= 430
-      ? 'Championship form.'
+      ? 'Five pints deep and still dead-eyed.'
       : total >= 340
-        ? 'Sharp across the board.'
+        ? 'Sharp throwing across five pints.'
         : total >= 240
-          ? 'Solid daily run.'
-          : 'Come back tomorrow for a fresh five.';
+          ? 'Solid night at the pub.'
+          : 'Too many pints — try again tomorrow.';
 
   summaryBreakdown.innerHTML = dailySeries.games
     .map((g, i) => {
@@ -1081,6 +1146,28 @@ modeSwitchBtn.addEventListener('click', () => {
   }
 });
 
+beerTagEl.addEventListener('click', () => {
+  // In Free Play 501, tapping the Pint tag lets you order another beer (1 -> 5 -> 1)!
+  if (state.playMode !== '501') return;
+  if (renderer.isDrinking()) renderer.skipDrinkAnimation();
+  const nextBeer = (state.free.beerCount % 5) + 1;
+  state.free.beerCount = nextBeer;
+  if (nextBeer > 1) {
+    sound.playDrink();
+    const lvl = getBeerLevel(nextBeer);
+    showCallout(lvl.toast, 'Cheers!', 'brass');
+    renderer.triggerDrinkAnimation(nextBeer, () => {
+      scheduleNextHiccup(performance.now());
+      renderAllUI();
+    });
+  } else {
+    renderer.setBeerCount(1);
+    scheduleNextHiccup(performance.now());
+    showCallout('Pint #1 · Steady', 'Fresh start');
+  }
+  renderAllUI();
+});
+
 soundToggleBtn.addEventListener('click', () => {
   store.soundEnabled = !store.soundEnabled;
   sound.setEnabled(store.soundEnabled);
@@ -1135,7 +1222,6 @@ freeWinModal.addEventListener('click', e => {
   if (e.target === freeWinModal) freeWinModal.hidden = true;
 });
 
-// Observe board container size so mobile viewport changes & bars never clip the canvas
 const resizeObserver = new ResizeObserver(() => renderer.resize());
 resizeObserver.observe(boardFrame);
 window.addEventListener('resize', () => renderer.resize());
@@ -1143,22 +1229,37 @@ window.addEventListener('resize', () => renderer.resize());
 // ---- Main Animation Loop ----
 function tick(now) {
   const inp = state.input;
+  const lvl = getCurrentBeerLevel();
 
-  const t = now * 0.001 + inp.swaySeed;
-  const fatigueAmp = inp.charging ? inp.fatigue * 0.022 : 0;
-  const swayAmp = (inp.charging ? 0.017 : 0.022) + fatigueAmp;
-  const swayX = (Math.sin(t * 1.45) * 0.65 + Math.cos(t * 2.35) * 0.35) * swayAmp;
-  const swayY = (Math.cos(t * 1.2) * 0.65 + Math.sin(t * 2.1) * 0.35) * swayAmp;
+  // Occasional drunken hiccup jolt at Beer 3–5
+  if (
+    state.nextHiccupAt > 0 &&
+    now >= state.nextHiccupAt &&
+    !renderer.isDrinking() &&
+    canAcceptThrow()
+  ) {
+    renderer.triggerHiccup();
+    sound.playHiccup();
+    scheduleNextHiccup(now);
+  }
+
+  // Organic figure-8 drunk hand sway scaling with beers consumed!
+  const t = now * 0.001 * lvl.swayFreq + inp.swaySeed;
+  const fatigueAmp = inp.charging ? inp.fatigue * 0.025 : 0;
+  const swayAmp = (inp.charging ? lvl.swayAmp * 0.85 : lvl.swayAmp) + fatigueAmp;
+  const swayX = (Math.sin(t * 1.45) * 0.62 + Math.cos(t * 2.35) * 0.38) * swayAmp;
+  const swayY = (Math.sin(t * 2.1) * 0.55 + Math.cos(t * 1.2) * 0.45) * swayAmp;
 
   inp.driftedNx = inp.baseNx + swayX;
-  inp.driftedNy = inp.baseNy + swayY;
+  inp.driftedNy = inp.baseNy + swayY - renderer.hiccupOffset * 0.065;
 
+  // Focus timing ring speed & sweet-spot window tighten progressively with beers!
   if (inp.charging) {
     const holdSec = (now - inp.chargeStart) / 1000;
-    const cycle = (Math.cos(holdSec * 4.05) + 1) * 0.5;
+    const cycle = (Math.cos(holdSec * lvl.ringSpeed) + 1) * 0.5;
     inp.ringRatio = 0.55 + cycle * 2.3;
-    inp.sweetSpot = Math.abs(inp.ringRatio - 1.0) <= 0.17;
-    inp.fatigue = holdSec > 2.2 ? Math.min(1, (holdSec - 2.2) / 2.4) : 0;
+    inp.sweetSpot = Math.abs(inp.ringRatio - 1.0) <= lvl.sweetWindow;
+    inp.fatigue = holdSec > 2.0 ? Math.min(1, (holdSec - 2.0) / 2.2) : 0;
   } else {
     inp.ringRatio = 1;
     inp.sweetSpot = false;

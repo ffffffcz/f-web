@@ -4,14 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
-  <title>daily darts — franky campuzano</title>
-  <meta name="description" content="A minimal daily five-round darts series on a regulation bristle board: High Three, Three Targets, Cricket, Checkout, and Bullseye.">
+  <title>darts</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://frankycampuzano.com/darts/">
-  <meta property="og:title" content="daily darts — franky campuzano">
-  <meta property="og:description" content="Five daily darts challenges. Aim, time your release, chase 500.">
+  <meta property="og:title" content="darts">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Crimson+Text:ital,wght@0,400;0,600;1,400&family=DM+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap">
@@ -53,16 +51,19 @@
     <!-- Compact Active Game Info -->
     <section class="round-header" aria-label="Current challenge">
       <div class="round-title-row">
-        <h2 class="round-title" id="game-title">I. High Three</h2>
+        <div class="round-title-group">
+          <h2 class="round-title" id="game-title">I. High Three</h2>
+          <button type="button" class="beer-tag" id="beer-tag" title="Current pint level">Pint 1 · Steady</button>
+        </div>
         <div class="round-score" id="metric-main-value">0</div>
       </div>
       <div class="objective-line" id="objective-line"></div>
     </section>
 
-    <!-- Centerpiece Dartboard -->
+    <!-- Centerpiece Angled Bar & Dartboard Scene -->
     <main class="board-area">
       <div class="board-frame" id="board-frame">
-        <canvas id="dartboard-canvas" aria-label="Interactive dartboard. Touch or click, hold, and release when the ring aligns."></canvas>
+        <canvas id="dartboard-canvas" aria-label="Interactive bar dartboard scene. Hold and release when the brass ring aligns."></canvas>
 
         <div class="callout" id="hit-callout" aria-live="polite" aria-atomic="true">
           <span class="callout-label" id="callout-label"></span>
@@ -73,12 +74,11 @@
 
     <!-- Thumb-Zone Bottom Dock -->
     <footer class="dock">
-      <!-- Active Play Dock -->
       <div class="dock-play" id="dock-play">
         <div class="visit-slots" id="visit-slots"></div>
         <div class="dock-meta">
           <div class="dart-pips" id="darts-remaining" aria-label="Darts remaining"></div>
-          <div class="dock-status" id="turn-status">Visit 1</div>
+          <div class="dock-status" id="turn-status">Hold &amp; release on brass ring</div>
           <div class="dock-right-actions" id="dock-right-actions">
             <button type="button" id="undo-btn" class="inline-action" hidden disabled>Undo</button>
             <button type="button" id="free-reset-btn" class="inline-action" hidden>Reset</button>
@@ -86,7 +86,6 @@
         </div>
       </div>
 
-      <!-- Round Complete Dock (Daily between rounds) -->
       <div class="dock-complete" id="round-complete-card" hidden>
         <div class="rc-left">
           <div class="rc-top">
@@ -108,7 +107,6 @@
       <p class="modal-subtitle" id="summary-subtitle"></p>
 
       <div class="summary-list" id="summary-breakdown"></div>
-
       <div class="summary-meta-line" id="summary-stats"></div>
 
       <div class="modal-actions">
