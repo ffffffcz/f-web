@@ -82,7 +82,7 @@
       if (!isVideo(next)) new Image().src = encodePath(next);
     }
 
-    function show(path) {
+    function show(path, highPriority = false) {
       const el = document.createElement(isVideo(path) ? "video" : "img");
       const reveal = () => requestAnimationFrame(() => el.classList.add("loaded"));
 
@@ -92,6 +92,7 @@
       } else {
         el.alt = "";
         el.decoding = "async";
+        if (highPriority) el.fetchPriority = "high";
         el.addEventListener("load", reveal, { once: true });
       }
 
@@ -121,7 +122,7 @@
       }
     });
 
-    show(order[index]);
+    show(order[index], true);
   }
 </script>
 </body>
