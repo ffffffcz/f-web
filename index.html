@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Your Name</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Crimson+Text&display=swap">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    min-height: 100vh;
+    min-height: 100dvh;
+    padding: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2rem;
+    background: #000;
+    color: #bbb;
+    font-family: 'Crimson Text', Georgia, serif;
+    text-align: center;
+  }
+  h1 { max-width: 32rem; font-size: 1rem; font-weight: 400; line-height: 1.6; }
+  img, video { display: block; max-width: 100%; max-height: 70vh; }
+</style>
+</head>
+<body>
+<h1>Your Name</h1>
+<div id="media"></div>
+<script>
+  const FOLDER = "media";
+  const OWNER = location.hostname.split(".")[0];
+  const [first] = location.pathname.split("/").filter(Boolean);
+  const REPO = first && !first.endsWith(".html") ? first : location.hostname;
+
+  async function showRandom() {
+    const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/contents/${FOLDER}`);
+    if (!res.ok) return;
+
+    const files = (await res.json()).filter(f =>
+      f.type === "file" && /\.(jpe?g|png|gif|webp|avif|mp4|webm)$/i.test(f.name));
+    if (!files.length) return;
+
+    const { name } = files[Math.floor(Math.random() * files.length)];
+    const isVideo = /\.(mp4|webm)$/i.test(name);
+    const el = document.createElement(isVideo ? "video" : "img");
+
+    if (isVideo) el.autoplay = el.loop = el.muted = el.playsInline = true;
+    else el.alt = "";
+
+    el.src = `${FOLDER}/${encodeURIComponent(name)}`;
+    document.getElementById("media").append(el);
+  }
+
+  showRandom();
+</script>
+</body>
+</html>
