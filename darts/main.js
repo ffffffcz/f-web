@@ -18,6 +18,7 @@ import {
   scoreWatchLane,
 } from '/darts/daily.js';
 import { sound } from '/darts/audio.js';
+import { haptics } from '/darts/haptics.js';
 import { getActiveStreak, loadStore, recordDailyGameResult, saveStore } from '/darts/storage.js';
 import { getBeerLevel, getThemeForDate, THEMES } from '/darts/themes.js';
 
@@ -131,6 +132,7 @@ const state = {
     fatigue: 0,
     swaySeed: Math.random() * 100,
     cancelledOffBoard: false,
+    lockHapticFired: false,
   },
 };
 
@@ -191,6 +193,7 @@ function triggerMissGag(hit) {
   renderer.spawnBurst(hit.nx, hit.ny, 'brick');
   renderer.triggerImpactShake(5.5, gag.label.includes('LAMP'));
   sound.playWallClink();
+  haptics.miss();
   return gag;
 }
 
@@ -268,6 +271,7 @@ function initDailyRound(index, alreadyCompleted = false, playDrinkAnim = false) 
 
   if (playDrinkAnim && !alreadyCompleted && newBeerCount > 1) {
     sound.playDrink();
+    haptics.drink();
     const crowdNote =
       game.crowdStage === 2
         ? 'Bar is packed — Last Call!'
@@ -341,6 +345,7 @@ function handleDailyDartLanded(hit, patronHit = null) {
   if (patronHit) {
     rd.patronsHit += 1;
     sound.playPatronHit();
+    haptics.penalty();
     renderer.spawnBurst(patronHit.nx, patronHit.ny, 'foam');
     renderer.triggerImpactShake(7.5);
 
@@ -365,6 +370,7 @@ function handleDailyDartLanded(hit, patronHit = null) {
       showCallout(gag.label, gag.sub);
     } else {
       sound.playImpact(hit, mult >= 2);
+      haptics.hit(mult === 3 || hit.mult === 3 || hit.score === 50);
       renderer.triggerImpactShake(mult === 3 ? 6 : 3);
       if (mult === 3) {
         renderer.spawnBurst(hit.nx, hit.ny, 'shatter', '#ffd478');
@@ -397,6 +403,7 @@ function handleDailyDartLanded(hit, patronHit = null) {
       hitProp.smashed = true;
       rd.smashedCount += 1;
       sound.playShatter();
+      haptics.hit(true);
       renderer.spawnBurst(hitProp.nx, hitProp.ny, 'shatter', hitProp.color);
       renderer.triggerImpactShake(7);
       showCallout(
@@ -411,6 +418,7 @@ function handleDailyDartLanded(hit, patronHit = null) {
       rd.darts.push({ hit, label: 'WALL', sub: 'miss', cls: '' });
     } else {
       sound.playImpact(hit, false);
+      haptics.hit(false);
       renderer.triggerImpactShake(2.5);
       showCallout(hit.shortLabel, `Aim for the ${activeTheme.propName.toLowerCase()}`);
       rd.darts.push({ hit, label: hit.shortLabel, sub: 'miss', cls: '' });
@@ -425,6 +433,7 @@ function handleDailyDartLanded(hit, patronHit = null) {
     } else {
       rd.totalScore += hit.score;
       sound.playImpact(hit, hit.mult === 3 || hit.score === 50);
+      haptics.hit(hit.mult === 3 || hit.score === 50);
       renderer.triggerImpactShake(hit.score >= 50 ? 5 : 2.5);
       showCallout(`${hit.shortLabel} · +${hit.score}`, 'Clean lane!', hit.score >= 50 ? 'brass' : '');
       rd.darts.push({
@@ -450,6 +459,7 @@ function handleDailyDartLanded(hit, patronHit = null) {
       rd.spills += 1;
       rd.totalScore = Math.max(0, rd.totalScore - 15);
       sound.playPenaltyFoam();
+      haptics.penalty();
       renderer.spawnBurst(hitCoaster.nx, hitCoaster.ny, 'foam');
       renderer.triggerDrunkSpike();
       showCallout('SPILLED! -15', 'Penalty chug spike!', 'crimson');
@@ -461,6 +471,7 @@ function handleDailyDartLanded(hit, patronHit = null) {
     } else {
       rd.totalScore += hit.score;
       sound.playImpact(hit, hit.mult === 3 || hit.score === 50);
+      haptics.hit(hit.mult === 3 || hit.score === 50);
       renderer.triggerImpactShake(hit.score >= 50 ? 5 : 2.5);
       showCallout(`${hit.shortLabel} · +${hit.score}`, 'Clean throw', hit.score >= 50 ? 'brass' : '');
       rd.darts.push({
@@ -480,6 +491,7 @@ function handleDailyDartLanded(hit, patronHit = null) {
       showCallout(gag.label, gag.sub);
     } else {
       sound.playImpact(hit, hit.isBull);
+      haptics.hit(hit.isBull);
       renderer.triggerImpactShake(hit.isBull ? 6.5 : 3);
       if (hit.number === 25 && hit.mult === 2) {
         renderer.spawnBurst(hit.nx, hit.ny, 'shatter', '#ffe299');
@@ -617,6 +629,7 @@ function handleFreeDartLanded(hit) {
   if (isBust) {
     sound.playImpact(hit, false);
     sound.playBust();
+    haptics.penalty();
     f.score = f.visitStartScore;
     f.visitDarts.push({ hit, label: hit.shortLabel, sub: 'BUST', cls: 'bust' });
     showCallout('BUST', `Stays ${f.score}`, 'crimson');
@@ -624,6 +637,7 @@ function handleFreeDartLanded(hit) {
   } else if (nextScore === 0) {
     sound.playImpact(hit, true);
     sound.playSeriesComplete();
+    haptics.hit(true);
     renderer.spawnBurst(hit.nx, hit.ny, 'shatter', '#ffe299');
     f.score = 0;
     f.totalPoints += hit.score;
@@ -642,6 +656,7 @@ function handleFreeDartLanded(hit) {
       showCallout(gag.label, gag.sub);
     } else {
       sound.playImpact(hit, hit.score >= 50);
+      haptics.hit(hit.score >= 50);
       renderer.triggerImpactShake(hit.score >= 50 ? 5 : 2.5);
       showCallout(`${hit.shortLabel} · ${hit.score}`, `${nextScore} left`);
     }
@@ -748,6 +763,7 @@ function snapThrow() {
   const landNy = Math.max(-1.42, Math.min(1.42, inp.driftedNy + gaussianRandom() * sigma));
 
   sound.playThrow(rushPenalty === 0 && inp.fatigue < 0.3);
+  haptics.throwSnap();
 
   renderer.launchDart(landNx, landNy, (tx, ty, tiltAngle, now) => {
     // Check if a walking animal patron intercepted the dart in mid-air!
@@ -815,8 +831,10 @@ canvas.addEventListener('pointerdown', e => {
   state.input.squintStart = performance.now();
   state.input.chargeProgress = 0;
   state.input.fatigue = 0;
+  state.input.lockHapticFired = false;
 
   sound.playSquint();
+  haptics.squintStart();
   renderer.setSquintTarget(true);
 });
 
@@ -1136,6 +1154,7 @@ function openFreeWinModal(lastDartLabel) {
 
 // ---- Controls ----
 modeSwitchBtn.addEventListener('click', () => {
+  haptics.tap();
   if (state.playMode === 'daily') init501Mode();
   else {
     state.playMode = 'daily';
@@ -1151,6 +1170,7 @@ beerTagEl.addEventListener('click', () => {
   syncBoardVisuals();
   if (nextBeer > 1) {
     sound.playDrink();
+    haptics.drink();
     const lvl = getBeerLevel(nextBeer);
     showCallout(lvl.toast, 'Cheers!', 'brass');
     renderer.triggerDrinkAnimation(nextBeer, () => {
@@ -1158,6 +1178,7 @@ beerTagEl.addEventListener('click', () => {
       renderAllUI();
     });
   } else {
+    haptics.tap();
     renderer.setBeerCount(1);
     scheduleNextHiccup(performance.now());
     showCallout('Pint #1 · Steady', 'Fresh start');
@@ -1166,16 +1187,29 @@ beerTagEl.addEventListener('click', () => {
 });
 
 soundToggleBtn.addEventListener('click', () => {
+  haptics.tap();
   store.soundEnabled = !store.soundEnabled;
   sound.setEnabled(store.soundEnabled);
   soundToggleBtn.setAttribute('aria-pressed', String(store.soundEnabled));
   saveStore(store);
 });
 
-summaryOpenBtn.addEventListener('click', openSummaryModal);
-rcNextBtn.addEventListener('click', advanceDailyRound);
-undoBtn.addEventListener('click', undoFreeDart);
-freeResetBtn.addEventListener('click', init501Mode);
+summaryOpenBtn.addEventListener('click', () => {
+  haptics.tap();
+  openSummaryModal();
+});
+rcNextBtn.addEventListener('click', () => {
+  haptics.tap();
+  advanceDailyRound();
+});
+undoBtn.addEventListener('click', () => {
+  haptics.tap();
+  undoFreeDart();
+});
+freeResetBtn.addEventListener('click', () => {
+  haptics.tap();
+  init501Mode();
+});
 
 seriesStepsEl.addEventListener('click', e => {
   const btn = e.target.closest('.prog-seg');
@@ -1184,6 +1218,7 @@ seriesStepsEl.addEventListener('click', e => {
 });
 
 shareResultBtn.addEventListener('click', async () => {
+  haptics.tap();
   const savedDay = store.days[todayKey];
   const results = state.daily.practiceReplay
     ? state.daily.results
@@ -1241,6 +1276,7 @@ function tick(now) {
   ) {
     renderer.triggerHiccup();
     sound.playHiccup();
+    haptics.hiccup();
     scheduleNextHiccup(now);
   }
 
@@ -1257,9 +1293,14 @@ function tick(now) {
     const holdSec = (now - inp.squintStart) / 1000;
     inp.chargeProgress = Math.min(1, holdSec / 0.32);
     inp.fatigue = holdSec > 1.75 ? Math.min(1, (holdSec - 1.75) / 1.8) : 0;
+    if (!inp.lockHapticFired && inp.chargeProgress >= 0.85) {
+      inp.lockHapticFired = true;
+      haptics.focusLock();
+    }
   } else {
     inp.chargeProgress = 0;
     inp.fatigue = 0;
+    inp.lockHapticFired = false;
   }
 
   const showAim = inp.squinting && !inp.cancelledOffBoard && canAcceptThrow();

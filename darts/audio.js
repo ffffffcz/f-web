@@ -1,17 +1,21 @@
-// Procedural Web Audio API sound effects + progressive ambient pub crowd soundscape
+// Procedural Web Audio API sound effects + warm, zero-noise pub ambience
+// (muffled pub jukebox chords, formant-synthesized bar chatter, and pub glass/wood foley)
 
 class SoundEngine {
   constructor() {
     this.ctx = null;
     this.enabled = true;
     this.noiseBuffer = null;
-    this.longNoiseBuffer = null;
 
-    // Ambient pub crowd loop state
+    // Ambient pub soundscape state
     this.ambienceStarted = false;
-    this.crowdLevel = 0.18; // 0..1 scales progressively from Quiet Bar -> Packed Last Call
+    this.crowdLevel = 0.18; // 0..1 scales from Quiet Bar -> Packed Last Call
     this.ambienceMaster = null;
-    this.clinkTimer = null;
+    this.pubRoomBus = null;
+    this.chatterTimer = null;
+    this.foleyTimer = null;
+    this.jukeboxTimer = null;
+    this.chordStep = 0;
   }
 
   setEnabled(val) {
@@ -23,8 +27,8 @@ class SoundEngine {
   }
 
   _crowdGain() {
-    // Gentle, atmospheric volume scaling from quiet pub (0.04) to lively Last Call (0.17)
-    return 0.025 + this.crowdLevel * 0.145;
+    // Cozy warm level at Pint 1 (0.55) scaling up smoothly to lively Last Call (1.0)
+    return 0.5 + this.crowdLevel * 0.5;
   }
 
   setCrowdLevel(level) {
@@ -45,7 +49,8 @@ class SoundEngine {
       this.ctx.resume().catch(() => {});
     }
     if (!this.noiseBuffer && this.ctx) {
-      const length = this.ctx.sampleRate * 0.4;
+      // Short transient noise buffer used ONLY for percussive SFX (dart whoosh, sisal thud, glass shatter)
+      const length = Math.floor(this.ctx.sampleRate * 0.35);
       const buf = this.ctx.createBuffer(1, length, this.ctx.sampleRate);
       const data = buf.getChannelData(0);
       for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
@@ -58,122 +63,274 @@ class SoundEngine {
   }
 
   /**
-   * Warm procedural pub crowd murmur + distant room warmth + occasional glass clinks.
+   * Warm, zero-white-noise pub soundscape:
+   * 1. Shared warm wooden-room bus with subtle slapback acoustics (lowpassed, zero hiss)
+   * 2. Soft muffled back-corner pub jukebox chords (warm electric piano + upright bass)
+   * 3. Syllabic formant-synthesized animal/patron voices (pitched glottal murmurs, NOT static noise)
+   * 4. Realistic pub foley accents (cheers glass clinks, pint thuds, muffled laughs)
    */
   _startPubAmbience() {
     const ctx = this.ctx;
     if (!ctx || this.ambienceStarted) return;
     this.ambienceStarted = true;
 
-    // 4-second looping pink-ish noise buffer for smooth crowd chatter
-    const len = ctx.sampleRate * 4;
-    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-    const data = buf.getChannelData(0);
-    let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
-    for (let i = 0; i < len; i++) {
-      const white = Math.random() * 2 - 1;
-      b0 = 0.99886 * b0 + white * 0.0555179;
-      b1 = 0.99332 * b1 + white * 0.0750759;
-      b2 = 0.96900 * b2 + white * 0.1538520;
-      b3 = 0.86650 * b3 + white * 0.3104856;
-      b4 = 0.55000 * b4 + white * 0.5329522;
-      b5 = -0.7616 * b5 - white * 0.0168980;
-      data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.045;
-      b6 = white * 0.115926;
-    }
-    this.longNoiseBuffer = buf;
-
     const master = ctx.createGain();
     master.gain.setValueAtTime(this.enabled ? this._crowdGain() : 0.0001, ctx.currentTime);
     master.connect(ctx.destination);
     this.ambienceMaster = master;
 
-    // Layer 1: Warm vocal-band crowd murmur (320Hz - 950Hz) with slow organic breathing LFO
-    const murmur = ctx.createBufferSource();
-    murmur.buffer = buf;
-    murmur.loop = true;
+    // Warm pub room bus (gentle low-pass + subtle wood-room reflection delay)
+    const roomIn = ctx.createGain();
+    roomIn.gain.value = 1.0;
 
-    const bp1 = ctx.createBiquadFilter();
-    bp1.type = 'bandpass';
-    bp1.frequency.value = 540;
-    bp1.Q.value = 1.25;
+    const roomTone = ctx.createBiquadFilter();
+    roomTone.type = 'lowpass';
+    roomTone.frequency.value = 1050;
+    roomTone.Q.value = 0.65;
 
-    const bp2 = ctx.createBiquadFilter();
-    bp2.type = 'lowpass';
-    bp2.frequency.value = 1150;
+    const delayL = ctx.createDelay(0.2);
+    delayL.delayTime.value = 0.043;
+    const delayR = ctx.createDelay(0.2);
+    delayR.delayTime.value = 0.071;
+    const wetGain = ctx.createGain();
+    wetGain.gain.value = 0.26;
+    const fbGain = ctx.createGain();
+    fbGain.gain.value = 0.22;
 
-    const murmurGain = ctx.createGain();
-    murmurGain.gain.value = 0.72;
+    roomIn.connect(roomTone);
+    roomTone.connect(master);
 
-    const lfo = ctx.createOscillator();
-    lfo.frequency.value = 0.24;
-    const lfoDepth = ctx.createGain();
-    lfoDepth.gain.value = 140;
-    lfo.connect(lfoDepth);
-    lfoDepth.connect(bp1.frequency);
+    // Subtle wooden-pub room reflections
+    roomTone.connect(delayL);
+    delayL.connect(delayR);
+    delayR.connect(fbGain);
+    fbGain.connect(delayL);
+    delayL.connect(wetGain);
+    delayR.connect(wetGain);
+    wetGain.connect(master);
 
-    murmur.connect(bp1);
-    bp1.connect(bp2);
-    bp2.connect(murmurGain);
-    murmurGain.connect(master);
-    murmur.start();
-    lfo.start();
+    this.pubRoomBus = roomIn;
 
-    // Layer 2: Soft low-end pub room warmth
-    const room = ctx.createBufferSource();
-    room.buffer = buf;
-    room.loop = true;
-    const lp = ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.value = 185;
-    const roomGain = ctx.createGain();
-    roomGain.gain.value = 0.55;
-    room.connect(lp);
-    lp.connect(roomGain);
-    roomGain.connect(master);
-    room.start();
-
-    // Layer 3: Periodic background pub glass clinks & warm murmur swells (more frequent when crowded!)
-    const scheduleClink = () => {
-      const delay = (2.8 - this.crowdLevel * 1.9 + Math.random() * 2.4) * 1000;
-      this.clinkTimer = setTimeout(() => {
-        if (this.enabled && this.ctx && this.ctx.state === 'running') {
-          this._playAmbientPubAccent();
-        }
-        scheduleClink();
-      }, Math.max(700, delay));
+    // 1. Cozy back-corner pub jukebox (soft muffled lounge/pub chords every ~2.4s)
+    const scheduleJukebox = () => {
+      if (this.enabled && this.ctx && this.ctx.state === 'running') {
+        this._playJukeboxBar();
+      }
+      this.jukeboxTimer = setTimeout(scheduleJukebox, 2400);
     };
-    scheduleClink();
+    scheduleJukebox();
+
+    // 2. Conversational formant chatter phrases (scales density with crowdLevel)
+    const scheduleChatter = () => {
+      if (this.enabled && this.ctx && this.ctx.state === 'running') {
+        // Spawn 1 phrase in a quiet pub, up to 2-3 overlapping phrases in a packed pub
+        const voices = this.crowdLevel > 0.72 ? 2 : 1;
+        for (let i = 0; i < voices; i++) {
+          this._playPatronMurmur(i * (0.12 + Math.random() * 0.24));
+        }
+      }
+      // Quieter bar: sparse phrases (~1.7–2.9s); packed bar: lively continuous hubbub (~0.32–0.72s)
+      const baseMs = 2150 - this.crowdLevel * 1720;
+      const jitterMs = (1.1 - this.crowdLevel * 0.65) * 950;
+      this.chatterTimer = setTimeout(scheduleChatter, Math.max(260, baseMs + Math.random() * jitterMs));
+    };
+    this.chatterTimer = setTimeout(scheduleChatter, 450);
+
+    // 3. Pub foley: glass cheers clinks, wooden pint thuds, warm distant chuckles
+    const scheduleFoley = () => {
+      const delay = (3.4 - this.crowdLevel * 2.1 + Math.random() * 2.5) * 1000;
+      this.foleyTimer = setTimeout(() => {
+        if (this.enabled && this.ctx && this.ctx.state === 'running') {
+          this._playPubFoley();
+        }
+        scheduleFoley();
+      }, Math.max(850, delay));
+    };
+    scheduleFoley();
   }
 
-  _playAmbientPubAccent() {
+  /**
+   * Soft warm muffled pub jukebox: electric piano chord + soft upright bass note.
+   * Filtered gently through the pub room bus so it sits warmly in the back of the room.
+   */
+  _playJukeboxBar() {
     const ctx = this.ctx;
-    if (!ctx) return;
+    if (!ctx || !this.pubRoomBus) return;
     const now = ctx.currentTime;
-    const vol = (0.008 + this.crowdLevel * 0.018);
 
-    if (Math.random() < 0.65) {
-      // Distant pint glass clink
-      const f = 1950 + Math.random() * 750;
-      this._playTone(ctx, f, now, 0.11, vol, 'sine');
-      this._playTone(ctx, f * 1.48, now + 0.01, 0.08, vol * 0.6, 'sine');
-    } else if (this.noiseBuffer) {
-      // Soft muffled crowd laugh / chatter swell
-      const src = ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-      const bp = ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(460 + Math.random() * 280, now);
-      bp.Q.value = 3.2;
+    // Warm pub jazz-folk progression: Fmaj7 -> Dm7 -> Gm7 -> C9
+    const chords = [
+      { bass: 87.31, notes: [174.61, 220.0, 261.63, 329.63] },
+      { bass: 73.42, notes: [146.83, 220.0, 261.63, 349.23] },
+      { bass: 98.0, notes: [196.0, 233.08, 293.66, 349.23] },
+      { bass: 65.41, notes: [196.0, 233.08, 293.66, 329.63] },
+    ];
+    const chord = chords[this.chordStep % chords.length];
+    this.chordStep += 1;
+
+    // Jukebox is slightly quieter as crowd swells, staying warm & unobtrusive
+    const jukeVol = 0.017 + (1 - this.crowdLevel) * 0.006;
+
+    // Soft plucked upright bass on beats 1 and 3
+    [0, 1.2].forEach((offset, bIdx) => {
+      const freq = bIdx === 0 ? chord.bass : chord.bass * 1.5;
+      const osc = ctx.createOscillator();
       const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0005, now);
-      g.gain.linearRampToValueAtTime(vol * 2.2, now + 0.12);
-      g.gain.exponentialRampToValueAtTime(0.0005, now + 0.36);
-      src.connect(bp);
-      bp.connect(g);
-      g.connect(ctx.destination);
-      src.start(now);
-      src.stop(now + 0.38);
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + offset);
+      g.gain.setValueAtTime(0.0005, now + offset);
+      g.gain.linearRampToValueAtTime(jukeVol * 1.65, now + offset + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0005, now + offset + 0.95);
+      osc.connect(g);
+      g.connect(this.pubRoomBus);
+      osc.start(now + offset);
+      osc.stop(now + offset + 1.0);
+    });
+
+    // Warm Rhodes-style chord swell (gently rolled)
+    chord.notes.forEach((f, idx) => {
+      const start = now + idx * 0.035;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, start);
+      g.gain.setValueAtTime(0.0005, start);
+      g.gain.linearRampToValueAtTime(jukeVol * 0.65, start + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.0005, start + 2.25);
+      osc.connect(g);
+      g.connect(this.pubRoomBus);
+      osc.start(start);
+      osc.stop(start + 2.3);
+    });
+  }
+
+  /**
+   * Formant-synthesized muffled patron speech phrase (4-7 natural syllables).
+   * Uses a pitched vocal oscillator through F1/F2 vowel resonators — zero static hiss!
+   */
+  _playPatronMurmur(startOffset = 0) {
+    const ctx = this.ctx;
+    if (!ctx || !this.pubRoomBus) return;
+    const baseTime = ctx.currentTime + startOffset;
+
+    // Pick a random pub patron voice register (deep bear, mid fox/hound, higher owl/raccoon)
+    const registers = [112, 138, 168, 215];
+    const basePitch = registers[Math.floor(Math.random() * registers.length)] * (0.92 + Math.random() * 0.16);
+    const syllables = 3 + Math.floor(Math.random() * 5);
+    const sylDur = 0.13 + Math.random() * 0.07;
+    const totalDur = syllables * sylDur + 0.08;
+
+    // Glottal source (warm sawtooth softened by formants)
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(basePitch, baseTime);
+
+    // Two vowel formant filters (F1 + F2) shifted per syllable
+    const f1 = ctx.createBiquadFilter();
+    f1.type = 'bandpass';
+    f1.Q.value = 4.2;
+
+    const f2 = ctx.createBiquadFilter();
+    f2.type = 'bandpass';
+    f2.Q.value = 5.5;
+
+    const f2Gain = ctx.createGain();
+    f2Gain.gain.value = 0.45;
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0002, baseTime);
+
+    const peakVol = 0.012 + this.crowdLevel * 0.022;
+    const vowels = [
+      [420, 1050], // "oh"
+      [560, 1280], // "uh"
+      [680, 1180], // "ah"
+      [390, 1480], // "eh"
+    ];
+
+    for (let i = 0; i < syllables; i++) {
+      const t = baseTime + i * sylDur;
+      const [v1, v2] = vowels[Math.floor(Math.random() * vowels.length)];
+      // Natural conversational pitch inflection (slight rise mid-phrase, fall at end)
+      const inflection = i === syllables - 1 ? 0.87 : 0.94 + Math.random() * 0.16;
+      osc.frequency.linearRampToValueAtTime(basePitch * inflection, t + sylDur * 0.45);
+      f1.frequency.setTargetAtTime(v1, t, 0.025);
+      f2.frequency.setTargetAtTime(v2, t, 0.025);
+
+      const amp = peakVol * (0.65 + Math.random() * 0.45);
+      env.gain.linearRampToValueAtTime(amp, t + sylDur * 0.28);
+      env.gain.linearRampToValueAtTime(0.0006, t + sylDur * 0.92);
+    }
+    env.gain.linearRampToValueAtTime(0.0001, baseTime + totalDur);
+
+    osc.connect(f1);
+    osc.connect(f2);
+    f1.connect(env);
+    f2.connect(f2Gain);
+    f2Gain.connect(env);
+    env.connect(this.pubRoomBus);
+
+    osc.start(baseTime);
+    osc.stop(baseTime + totalDur + 0.04);
+  }
+
+  /**
+   * Realistic distant bar foley: cheers glass clinks, wooden pint thuds, and warm chuckles.
+   */
+  _playPubFoley() {
+    const ctx = this.ctx;
+    if (!ctx || !this.pubRoomBus) return;
+    const now = ctx.currentTime;
+    const roll = Math.random();
+    const vol = 0.009 + this.crowdLevel * 0.016;
+
+    if (roll < 0.48) {
+      // Pint glass cheers clink (clean inharmonic glass ring — sometimes a double clink!)
+      const strikes = Math.random() < 0.45 ? [0, 0.12] : [0];
+      const baseF = 2050 + Math.random() * 650;
+      for (const off of strikes) {
+        this._playTone(ctx, baseF, now + off, 0.14, vol * 0.85, 'sine');
+        this._playTone(ctx, baseF * 1.54, now + off + 0.004, 0.09, vol * 0.48, 'sine');
+        this._playTone(ctx, baseF * 2.21, now + off + 0.006, 0.05, vol * 0.22, 'sine');
+      }
+    } else if (roll < 0.74) {
+      // Wooden mug set down on the bar counter
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(140 + Math.random() * 35, now);
+      osc.frequency.exponentialRampToValueAtTime(64, now + 0.075);
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(vol * 2.4, now + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0005, now + 0.09);
+      osc.connect(g);
+      g.connect(this.pubRoomBus);
+      osc.start(now);
+      osc.stop(now + 0.1);
+    } else {
+      // Distant warm muffled bar chuckle ("ha-ha-ha" pitched formant cadence)
+      const basePitch = 155 + Math.random() * 85;
+      const bursts = 3 + (Math.random() < 0.5 ? 1 : 0);
+      for (let i = 0; i < bursts; i++) {
+        const t = now + i * 0.125;
+        const osc = ctx.createOscillator();
+        const bp = ctx.createBiquadFilter();
+        const g = ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(basePitch * (1.12 - i * 0.06), t);
+        osc.frequency.exponentialRampToValueAtTime(basePitch * (0.92 - i * 0.05), t + 0.095);
+        bp.type = 'bandpass';
+        bp.frequency.value = 620 + Math.random() * 140;
+        bp.Q.value = 3.8;
+        g.gain.setValueAtTime(0.0005, t);
+        g.gain.linearRampToValueAtTime(vol * 1.75, t + 0.025);
+        g.gain.exponentialRampToValueAtTime(0.0005, t + 0.1);
+        osc.connect(bp);
+        bp.connect(g);
+        g.connect(this.pubRoomBus);
+        osc.start(t);
+        osc.stop(t + 0.11);
+      }
     }
   }
 
@@ -375,7 +532,7 @@ class SoundEngine {
     const ctx = this._ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    // Tray clatter + comical annoyed bark/grunt!
+    // Tray clatter + comical annoyed bark/grunt
     this._playTone(ctx, 1420, now, 0.12, 0.06, 'triangle');
     this._playTone(ctx, 1980, now + 0.03, 0.1, 0.045, 'sine');
 
