@@ -5,7 +5,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
 <title>franky</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Crimson+Text&display=swap">
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -24,26 +27,101 @@
     text-align: center;
   }
   h1 { max-width: 32rem; font-size: 1rem; font-weight: 400; line-height: 1.6; }
-  img, video { display: block; max-width: 100%; max-height: 70vh; }
+  #media {
+    height: 70vh;
+    height: 70dvh;
+    max-width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #media:focus-visible { outline: 1px solid #555; outline-offset: 4px; }
+  img, video {
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    opacity: 0;
+    transition: opacity 0.25s ease;
+  }
+  img.loaded, video.loaded { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) {
+    img, video { transition: none; }
+  }
 </style>
 </head>
 <body>
 <h1>franky campuzano</h1>
-<div id="media"></div>
+<div id="media" role="button" tabindex="0" aria-label="Show next image"></div>
 <script>
   const files = {{ site.static_files | map: "path" | jsonify }}.filter(path =>
     path.startsWith("/media/") && /\.(jpe?g|png|gif|webp|avif|mp4|webm)$/i.test(path));
 
+  const encodePath = p => p.split("/").map(encodeURIComponent).join("/");
+  const isVideo = p => /\.(mp4|webm)$/i.test(p);
+
+  function shuffle(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+
   if (files.length) {
-    const path = files[Math.floor(Math.random() * files.length)];
-    const isVideo = /\.(mp4|webm)$/i.test(path);
-    const el = document.createElement(isVideo ? "video" : "img");
+    const container = document.getElementById("media");
+    let order = shuffle([...files]);
+    let index = 0;
 
-    if (isVideo) el.autoplay = el.loop = el.muted = el.playsInline = true;
-    else el.alt = "";
+    function preloadNext() {
+      if (order.length < 2) return;
+      const next = order[(index + 1) % order.length];
+      if (!isVideo(next)) new Image().src = encodePath(next);
+    }
 
-    el.src = path.split("/").map(encodeURIComponent).join("/");
-    document.getElementById("media").append(el);
+    function show(path) {
+      const el = document.createElement(isVideo(path) ? "video" : "img");
+      const reveal = () => requestAnimationFrame(() => el.classList.add("loaded"));
+
+      if (isVideo(path)) {
+        el.autoplay = el.loop = el.muted = el.playsInline = true;
+        el.addEventListener("loadeddata", reveal, { once: true });
+      } else {
+        el.alt = "";
+        el.decoding = "async";
+        el.addEventListener("load", reveal, { once: true });
+      }
+
+      el.src = encodePath(path);
+      container.replaceChildren(el);
+      if (!isVideo(path) && el.complete && el.naturalWidth > 0) reveal();
+      preloadNext();
+    }
+
+    function nextMedia() {
+      if (order.length < 2) return;
+      const prev = order[index];
+      index++;
+      if (index >= order.length) {
+        order = shuffle([...files]);
+        if (order[0] === prev) [order[0], order[1]] = [order[1], order[0]];
+        index = 0;
+      }
+      show(order[index]);
+    }
+
+    container.addEventListener("click", nextMedia);
+    container.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " " || e.key === "ArrowRight") {
+        e.preventDefault();
+        nextMedia();
+      }
+    });
+
+    show(order[index]);
   }
 </script>
 </body>
