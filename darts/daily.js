@@ -1,6 +1,7 @@
-// Deterministic daily seed, 5-game series generator, scoring curves, and share card formatter
+// Deterministic daily 5-round Pub Night series (zero menus, pure physical pub chaos!):
+// I. Neon Hot-Zone | II. Prop Smash | III. Watch the Lane | IV. Don't Spill | V. Last Call
 
-const EPOCH_DATE = '2026-12-22'; // Day #1 launch anchor
+const EPOCH_DATE = '2026-12-22';
 export const ROMAN = ['I', 'II', 'III', 'IV', 'V'];
 
 export function getLocalDateKey(date = new Date()) {
@@ -15,8 +16,7 @@ export function getEditionNumber(dateKey) {
   const [y, m, d] = dateKey.split('-').map(Number);
   const epochUtc = Date.UTC(ey, em - 1, ed);
   const curUtc = Date.UTC(y, m - 1, d);
-  const diffDays = Math.floor((curUtc - epochUtc) / 86400000);
-  return Math.max(1, diffDays + 1);
+  return Math.max(1, Math.floor((curUtc - epochUtc) / 86400000) + 1);
 }
 
 export function formatReadableDate(dateKey) {
@@ -53,54 +53,44 @@ function pickUnique(rng, pool, count) {
   return arr.slice(0, count);
 }
 
-function pickOne(rng, pool) {
-  return pool[Math.floor(rng() * pool.length)];
-}
-
 /**
- * Generate the deterministic 5-game daily series for a given YYYY-MM-DD key.
+ * Generate the deterministic 5-round Daily Pub Night series for a date key.
+ * Crowd escalates every other round:
+ * - Rounds I-II: Quiet Bar (crowdStage 0)
+ * - Rounds III-IV: Busy Animal Bar + Crossing Patrons (crowdStage 1)
+ * - Round V: Packed Last Call Bar + Crossing Patrons (crowdStage 2)
  */
-export function buildDailySeries(dateKey = getLocalDateKey()) {
-  const rng = mulberry32(hashString(`f-web-daily-darts::${dateKey}`));
+export function buildDailySeries(dateKey = getLocalDateKey(), propName = 'Ornaments') {
+  const rng = mulberry32(hashString(`f-web-pub-darts-v3::${dateKey}`));
   const edition = getEditionNumber(dateKey);
 
-  // Game 2: Sniper — 3 escalating targets (Wedge -> Double -> Treble or Bull)
-  const sniperStage1Num = pickOne(rng, [20, 19, 18, 17, 16, 15, 14]);
-  const sniperStage2Num = pickOne(
-    rng,
-    [20, 18, 16, 14, 12, 10, 8].filter(n => n !== sniperStage1Num)
-  );
-  const sniperStage3Choices = [
-    { type: 'bed', number: 20, mult: 3, label: 'T20', desc: 'Treble 20' },
-    { type: 'bed', number: 19, mult: 3, label: 'T19', desc: 'Treble 19' },
-    { type: 'bed', number: 18, mult: 3, label: 'T18', desc: 'Treble 18' },
-    { type: 'bull', innerOnly: false, number: 25, mult: 1, label: 'BULL', desc: 'Outer or Inner Bull' },
-  ];
-  const sniperStage3 = pickOne(rng, sniperStage3Choices);
+  // Round I: Neon Hot-Zone sweep
+  const sweepDir = rng() > 0.5 ? 1 : -1;
+  const sweepSpeed = 0.55 + rng() * 0.22;
 
-  const sniperTargets = [
-    { type: 'number', number: sniperStage1Num, label: `${sniperStage1Num}`, desc: `Any ${sniperStage1Num}` },
-    { type: 'bed', number: sniperStage2Num, mult: 2, label: `D${sniperStage2Num}`, desc: `Double ${sniperStage2Num}` },
-    sniperStage3,
-  ];
+  // Round II: Prop Smash — 3 breakable seasonal props pinned onto distinct wedges
+  const propNumbers = pickUnique(rng, [20, 19, 18, 17, 16, 15, 14, 12, 10, 8], 3);
+  const propRadii = [0.76, 0.44, 0.62];
+  const propColors = ['#e0423b', '#e5bd60', '#38a86b'];
+  const props = propNumbers.map((num, i) => ({
+    id: `prop-${i}`,
+    number: num,
+    radius: propRadii[i],
+    hitRadius: 0.145,
+    color: propColors[i % propColors.length],
+    label: String(num),
+  }));
 
-  // Game 3: Cricket Sprint — 3 daily numbers to close (3 marks each, 6 darts)
-  const includeBull = rng() < 0.38;
-  let cricketNumbers;
-  if (includeBull) {
-    const pair = pickUnique(rng, [20, 19, 18, 17, 16, 15], 2).sort((a, b) => b - a);
-    cricketNumbers = [...pair, 25];
-  } else {
-    cricketNumbers = pickUnique(rng, [20, 19, 18, 17, 16, 15], 3).sort((a, b) => b - a);
-  }
-
-  // Game 4: The Checkout — iconic Double-Out target achievable in 2–3 darts
-  const checkoutPool = [
-    52, 56, 60, 64, 68, 70, 72, 74, 76, 80,
-    81, 82, 84, 86, 88, 90, 92, 94, 96, 98,
-    100, 104, 107, 110, 116, 120, 121,
-  ];
-  const checkoutTarget = pickOne(rng, checkoutPool);
+  // Round IV: Don't Spill — 3 Penalty Coasters pinned over prime beds
+  const coasterNumbers = pickUnique(rng, [20, 19, 18, 17, 16, 15], 3);
+  const coasterRadii = [0.64, 0.72, 0.58];
+  const coasters = coasterNumbers.map((num, i) => ({
+    id: `coaster-${i}`,
+    number: num,
+    radius: coasterRadii[i],
+    hitRadius: 0.155,
+    label: String(num),
+  }));
 
   return {
     dateKey,
@@ -108,65 +98,71 @@ export function buildDailySeries(dateKey = getLocalDateKey()) {
     readableDate: formatReadableDate(dateKey),
     games: [
       {
-        id: 'high3',
+        id: 'hotzone',
         index: 0,
         roman: 'I',
-        shortName: 'High 3',
-        title: 'High Three',
-        description: 'Open up your arm. Score as many points as possible in three darts.',
+        shortName: 'Hot-Zone',
+        title: 'Neon Hot-Zone',
         maxDarts: 3,
-        goalLabel: '120+ Gold',
+        crowdStage: 0,
+        crowdAudio: 0.16,
+        patronsActive: false,
+        sweepDir,
+        sweepSpeed,
       },
       {
-        id: 'sniper',
+        id: 'props',
         index: 1,
         roman: 'II',
-        shortName: 'Sniper',
-        title: 'Three Targets',
-        description: 'Hit the three highlighted targets in order before you run out of darts.',
-        maxDarts: 6,
-        targets: sniperTargets,
-        goalLabel: '3 / 3',
+        shortName: 'Smash',
+        title: `Smash ${propName}`,
+        maxDarts: 5,
+        crowdStage: 0,
+        crowdAudio: 0.26,
+        patronsActive: false,
+        props,
       },
       {
-        id: 'cricket',
+        id: 'lane',
         index: 2,
         roman: 'III',
-        shortName: 'Cricket',
-        title: 'Cricket Sprint',
-        description: 'Close all three numbers with 3 marks each. Doubles count as 2, trebles as 3.',
-        maxDarts: 6,
-        numbers: cricketNumbers,
-        goalLabel: '9 Marks',
+        shortName: 'The Lane',
+        title: 'Watch the Lane',
+        maxDarts: 5,
+        crowdStage: 1,
+        crowdAudio: 0.55,
+        patronsActive: true,
+        patronSpeed: 0.42,
       },
       {
-        id: 'checkout',
+        id: 'coasters',
         index: 3,
         roman: 'IV',
-        shortName: 'Checkout',
-        title: `Checkout ${checkoutTarget}`,
-        description: `Take out ${checkoutTarget} cleanly on a double within two visits.`,
-        maxDarts: 6,
-        targetScore: checkoutTarget,
-        goalLabel: 'Double Out',
+        shortName: "Don't Spill",
+        title: "Don't Spill",
+        maxDarts: 5,
+        crowdStage: 1,
+        crowdAudio: 0.72,
+        patronsActive: true,
+        patronSpeed: 0.34,
+        coasters,
       },
       {
-        id: 'bullseye',
+        id: 'lastcall',
         index: 4,
         roman: 'V',
-        shortName: 'Bullseye',
-        title: 'Bullseye Finale',
-        description: 'Three darts at the center cork. Scored by ring and millimeter proximity.',
+        shortName: 'Last Call',
+        title: 'Last Call',
         maxDarts: 3,
-        goalLabel: 'Dead Center',
+        crowdStage: 2,
+        crowdAudio: 0.94,
+        patronsActive: true,
+        patronSpeed: 0.38,
       },
     ],
   };
 }
 
-/**
- * Determine rating tier ('gold' | 'silver' | 'bronze' | 'none') and pip count (0..3)
- */
 export function getTier(points) {
   if (points >= 80) return { tier: 'gold', pips: 3, symbol: '●●●', label: 'Gold' };
   if (points >= 52) return { tier: 'silver', pips: 2, symbol: '●●○', label: 'Silver' };
@@ -174,99 +170,63 @@ export function getTier(points) {
   return { tier: 'none', pips: 0, symbol: '○○○', label: 'Miss' };
 }
 
-/**
- * Score Game I: High Three (0..100)
- */
-export function scoreHighThree(totalScore) {
-  const pts = Math.min(100, Math.round((totalScore / 150) * 100));
+export function scoreHotZone(totalScore, hotHits) {
+  const pts = Math.min(100, Math.round((totalScore / 210) * 100));
   const detail =
-    totalScore === 180
-      ? 'Maximum 180! Unbelievable visit.'
-      : totalScore >= 120
-        ? `Scored ${totalScore} in three darts.`
-        : `Scored ${totalScore} points.`;
-  return {
-    points: pts,
-    note: `${totalScore} pts`,
-    detail,
-    ...getTier(pts),
-  };
+    hotHits === 3
+      ? `${totalScore} pts · 3/3 inside the hot-zone!`
+      : `${totalScore} pts · ${hotHits} hot-zone hit${hotHits === 1 ? '' : 's'}.`;
+  return { points: pts, note: `${totalScore} pts`, detail, ...getTier(pts) };
 }
 
-/**
- * Score Game II: Sniper (0..100)
- */
-export function scoreSniper(targetsHit, dartsUsed, maxDarts) {
+export function scorePropSmash(smashedCount, dartsUsed, maxDarts) {
   let pts;
-  if (targetsHit === 3) {
-    const dartsLeft = maxDarts - dartsUsed;
-    pts = Math.min(100, 84 + dartsLeft * 6);
+  if (smashedCount === 3) {
+    const left = maxDarts - dartsUsed;
+    pts = Math.min(100, 86 + left * 7);
   } else {
-    pts = targetsHit * 28;
+    pts = smashedCount * 28;
   }
   const detail =
-    targetsHit === 3
-      ? `Cleared all 3 targets in ${dartsUsed} dart${dartsUsed === 1 ? '' : 's'}.`
-      : `Hit ${targetsHit} of 3 targets.`;
+    smashedCount === 3
+      ? `Shattered all 3 in ${dartsUsed} darts!`
+      : `Shattered ${smashedCount} of 3 targets.`;
   return {
     points: pts,
-    note: targetsHit === 3 ? `3/3 (${dartsUsed}d)` : `${targetsHit}/3`,
+    note: smashedCount === 3 ? `3/3 (${dartsUsed}d)` : `${smashedCount}/3`,
     detail,
     ...getTier(pts),
   };
 }
 
-/**
- * Score Game III: Cricket Sprint (0..100)
- */
-export function scoreCricket(totalMarks, dartsUsed, maxDarts) {
-  let pts;
-  if (totalMarks >= 9) {
-    const dartsLeft = maxDarts - dartsUsed;
-    pts = Math.min(100, 90 + dartsLeft * 5);
-  } else {
-    pts = totalMarks * 10;
-  }
+export function scoreWatchLane(totalScore, patronsHit) {
+  const pts = Math.max(0, Math.min(100, Math.round((totalScore / 155) * 100)));
   const detail =
-    totalMarks >= 9
-      ? `Closed all 3 numbers in ${dartsUsed} darts.`
-      : `Landed ${totalMarks} of 9 marks.`;
+    patronsHit === 0
+      ? `${totalScore} pts · Clean lane, zero patrons hit!`
+      : `${totalScore} pts · Clipped ${patronsHit} patron${patronsHit === 1 ? '' : 's'}.`;
   return {
     points: pts,
-    note: totalMarks >= 9 ? `Closed (${dartsUsed}d)` : `${totalMarks}/9`,
+    note: patronsHit === 0 ? `${totalScore} clean` : `${totalScore} (${patronsHit} bonk)`,
     detail,
     ...getTier(pts),
   };
 }
 
-/**
- * Score Game IV: The Checkout (0..100)
- */
-export function scoreCheckout(checkedOut, startScore, remaining, dartsUsed) {
-  let pts;
-  if (checkedOut) {
-    if (dartsUsed <= 3) pts = 100;
-    else if (dartsUsed === 4) pts = 92;
-    else if (dartsUsed === 5) pts = 86;
-    else pts = 80;
-  } else {
-    const cleared = Math.max(0, startScore - remaining);
-    pts = Math.min(60, Math.round((cleared / startScore) * 60));
-  }
-  const detail = checkedOut
-    ? `Checked out ${startScore} in ${dartsUsed} dart${dartsUsed === 1 ? '' : 's'}!`
-    : `Finished with ${remaining} remaining.`;
+export function scoreCoasters(totalScore, spills) {
+  const pts = Math.max(0, Math.min(100, Math.round((totalScore / 150) * 100)));
+  const detail =
+    spills === 0
+      ? `${totalScore} pts · Clean pour, zero spills!`
+      : `${totalScore} pts · Spilled ${spills} drink${spills === 1 ? '' : 's'}.`;
   return {
     points: pts,
-    note: checkedOut ? `Out (${dartsUsed}d)` : `${remaining} left`,
+    note: spills === 0 ? `${totalScore} clean` : `${totalScore} (${spills}x spill)`,
     detail,
     ...getTier(pts),
   };
 }
 
-/**
- * Score a single dart in Game V: Bullseye (0..34)
- */
 export function scoreBullDart(hit) {
   if (hit.number === 25 && hit.mult === 2) return 34;
   if (hit.number === 25 && hit.mult === 1) return 26;
@@ -286,17 +246,14 @@ export function scoreBullDart(hit) {
   return 0;
 }
 
-/**
- * Score Game V: Bullseye Finale (0..100)
- */
-export function scoreBullseyeRound(dartHits) {
+export function scoreLastCall(dartHits) {
   const sum = dartHits.reduce((acc, h) => acc + scoreBullDart(h), 0);
   const pts = Math.min(100, sum);
   const closest = dartHits.length ? Math.min(...dartHits.map(h => h.mm)) : 170;
   const innerBulls = dartHits.filter(h => h.number === 25 && h.mult === 2).length;
   const detail =
     innerBulls >= 2
-      ? `${innerBulls} inner bulls · ${closest.toFixed(1)}mm closest`
+      ? `${innerBulls} bulls plastered · ${closest.toFixed(1)}mm`
       : `Closest dart: ${closest.toFixed(1)}mm`;
   return {
     points: pts,
@@ -307,9 +264,6 @@ export function scoreBullseyeRound(dartHits) {
   };
 }
 
-/**
- * Format a clean, copyable Wordle-style daily scorecard.
- */
 export function formatShareText(series, results, streak) {
   const total = results.reduce((sum, r) => sum + (r ? r.points : 0), 0);
   const lines = [

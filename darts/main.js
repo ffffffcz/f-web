@@ -1,19 +1,25 @@
-import { DartboardRenderer, evaluateHit, hitMatchesTarget, RADII } from '/darts/board.js';
+import {
+  DartboardRenderer,
+  evaluateHit,
+  getBedCoords,
+  getHotZoneMultiplier,
+  RADII,
+} from '/darts/board.js';
 import { getCheckoutRoute, parseBedToken } from '/darts/checkout.js';
 import {
   buildDailySeries,
   formatShareText,
   getLocalDateKey,
   scoreBullDart,
-  scoreBullseyeRound,
-  scoreCheckout,
-  scoreCricket,
-  scoreHighThree,
-  scoreSniper,
+  scoreCoasters,
+  scoreHotZone,
+  scoreLastCall,
+  scorePropSmash,
+  scoreWatchLane,
 } from '/darts/daily.js';
 import { sound } from '/darts/audio.js';
 import { getActiveStreak, loadStore, recordDailyGameResult, saveStore } from '/darts/storage.js';
-import { getBeerLevel, getThemeForDate } from '/darts/themes.js';
+import { getBeerLevel, getThemeForDate, THEMES } from '/darts/themes.js';
 
 // ---- DOM References ----
 const boardFrame = document.getElementById('board-frame');
@@ -69,10 +75,11 @@ const freeDismissBtn = document.getElementById('free-dismiss-btn');
 
 // ---- Core Instances & State ----
 const store = loadStore();
-const activeTheme = getThemeForDate();
-const renderer = new DartboardRenderer(canvas, activeTheme);
+const activeThemeId = getThemeForDate();
+const activeTheme = THEMES[activeThemeId];
+const renderer = new DartboardRenderer(canvas, activeThemeId);
 const todayKey = getLocalDateKey();
-const dailySeries = buildDailySeries(todayKey);
+const dailySeries = buildDailySeries(todayKey, activeTheme.propName);
 
 sound.setEnabled(store.soundEnabled);
 soundToggleBtn.setAttribute('aria-pressed', String(store.soundEnabled));
@@ -80,7 +87,7 @@ editionTag.textContent = `#${dailySeries.edition}`;
 
 const state = {
   playMode: 'daily', // 'daily' | '501'
-  themeId: activeTheme,
+  themeId: activeThemeId,
   hasThrownOnce: false,
   calloutTimer: null,
   visitClearTimer: null,
@@ -110,17 +117,17 @@ const state = {
   },
 
   input: {
-    pointerInside: false,
     pointerId: null,
     isTouch: false,
+    lastClientX: 0,
+    lastClientY: 0,
     baseNx: 0,
     baseNy: 0,
     driftedNx: 0,
     driftedNy: 0,
-    charging: false,
-    chargeStart: 0,
-    ringRatio: 1,
-    sweetSpot: false,
+    squinting: false,
+    squintStart: 0,
+    chargeProgress: 0,
     fatigue: 0,
     swaySeed: Math.random() * 100,
     cancelledOffBoard: false,
@@ -138,7 +145,6 @@ function getCurrentBeerLevel() {
   return getBeerLevel(getCurrentBeerCount());
 }
 
-// ---- Helpers ----
 function gaussianRandom() {
   let u = 0;
   let v = 0;
@@ -163,20 +169,6 @@ function renderPipsHTML(pips) {
     .join('');
 }
 
-function renderCricketMarkSVG(marks) {
-  const m = Math.min(3, Math.max(0, marks));
-  if (m === 0) {
-    return `<svg class="cricket-mark-svg" width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.2" fill="currentColor" opacity="0.24"/></svg>`;
-  }
-  if (m === 1) {
-    return `<svg class="cricket-mark-svg" width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><line x1="5" y1="15" x2="15" y2="5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`;
-  }
-  if (m === 2) {
-    return `<svg class="cricket-mark-svg" width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><line x1="5" y1="15" x2="15" y2="5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><line x1="5" y1="5" x2="15" y2="15" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>`;
-  }
-  return `<svg class="cricket-mark-svg" width="14" height="14" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-width="1.9"/><line x1="6" y1="14" x2="14" y2="6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><line x1="6" y1="6" x2="14" y2="14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`;
-}
-
 function clearPendingTimers() {
   if (state.visitClearTimer) {
     clearTimeout(state.visitClearTimer);
@@ -187,10 +179,19 @@ function clearPendingTimers() {
 function scheduleNextHiccup(now) {
   const lvl = getCurrentBeerLevel();
   if (lvl.hiccupInterval > 0) {
-    state.nextHiccupAt = now + (lvl.hiccupInterval * 0.75 + Math.random() * lvl.hiccupInterval * 0.6) * 1000;
+    state.nextHiccupAt = now + (lvl.hiccupInterval * 0.72 + Math.random() * lvl.hiccupInterval * 0.65) * 1000;
   } else {
     state.nextHiccupAt = 0;
   }
+}
+
+function triggerMissGag(hit) {
+  const gags = activeTheme.missGags;
+  const gag = gags[Math.floor(Math.random() * gags.length)];
+  renderer.spawnBurst(hit.nx, hit.ny, 'brick');
+  renderer.triggerImpactShake(5.5, gag.label.includes('LAMP'));
+  sound.playWallClink();
+  return gag;
 }
 
 // ---- Daily Series Engine ----
@@ -220,9 +221,10 @@ function startDailyPracticeReplay() {
   initDailyRound(0, false, false);
 }
 
-function initDailyRound(index, alreadyCompleted = false, playDrinkIntermission = false) {
+function initDailyRound(index, alreadyCompleted = false, playDrinkAnim = false) {
   clearPendingTimers();
   renderer.clearDarts(false);
+  renderer.setSquintTarget(false);
 
   const game = dailySeries.games[index];
   state.daily.currentIndex = index;
@@ -234,237 +236,277 @@ function initDailyRound(index, alreadyCompleted = false, playDrinkIntermission =
     visitOffset: 0,
     awaitingVisitClear: false,
     totalScore: 0,
-    sniperIdx: 0,
-    cricketMarks: {},
-    checkoutRemaining: game.targetScore || 0,
-    checkoutVisitStart: game.targetScore || 0,
-    checkoutDone: false,
+    hotHits: 0,
+    props: [],
+    smashedCount: 0,
+    patronsHit: 0,
+    coasters: [],
+    spills: 0,
   };
 
-  if (game.id === 'cricket') {
-    for (const n of game.numbers) rd.cricketMarks[n] = 0;
+  if (game.id === 'props') {
+    rd.props = game.props.map(p => {
+      const coords = getBedCoords(p.number, p.radius);
+      return { ...p, nx: coords.nx, ny: coords.ny, smashed: false };
+    });
+  } else if (game.id === 'coasters') {
+    rd.coasters = game.coasters.map(c => {
+      const coords = getBedCoords(c.number, c.radius);
+      return { ...c, nx: coords.nx, ny: coords.ny, spilled: false };
+    });
   }
 
   state.daily.roundData = rd;
   state.isBoardLocked = alreadyCompleted;
 
+  // Escalate bar crowd visuals + progressive ambient pub soundscape!
+  renderer.setCrowdStage(game.crowdStage);
+  sound.setCrowdLevel(game.crowdAudio);
+
   const newBeerCount = index + 1;
   const lvl = getBeerLevel(newBeerCount);
 
-  if (playDrinkIntermission && !alreadyCompleted && newBeerCount > 1) {
-    // Keep prior beer level during lift, then transition to new buzz as monkey finishes gulp!
-    renderer.setBeerCount(Math.max(1, newBeerCount - 1));
-    renderer.setHasDartInHand(false);
+  if (playDrinkAnim && !alreadyCompleted && newBeerCount > 1) {
     sound.playDrink();
-    showCallout(lvl.toast, 'Another round at the bar', 'brass');
+    const crowdNote =
+      game.crowdStage === 2
+        ? 'Bar is packed — Last Call!'
+        : game.crowdStage === 1 && index === 2
+          ? 'Bar is filling up…'
+          : 'Down the hatch';
+    showCallout(lvl.toast, crowdNote, 'brass');
     renderer.triggerDrinkAnimation(newBeerCount, () => {
-      renderer.setHasDartInHand(true);
       scheduleNextHiccup(performance.now());
-      updateBoardHighlights();
+      syncBoardVisuals();
       renderAllUI();
     });
   } else {
     renderer.setBeerCount(newBeerCount);
-    renderer.setHasDartInHand(!alreadyCompleted);
     scheduleNextHiccup(performance.now());
   }
 
-  updateBoardHighlights();
+  syncBoardVisuals();
   renderAllUI();
 }
 
-function updateBoardHighlights() {
+function syncBoardVisuals() {
+  renderer.setHotZone(false);
+  renderer.setPinnedProps([]);
+  renderer.setCoasters([]);
+  renderer.setHighlights([], { showBullRings: false });
+  renderer.setCrossingPatrons(false);
+
   if (state.playMode === 'daily') {
     const game = dailySeries.games[state.daily.currentIndex];
     const rd = state.daily.roundData;
-
-    if (state.daily.roundComplete) {
-      renderer.setHighlights([], { showBullRings: game.id === 'bullseye' });
+    if (!rd || state.daily.roundComplete) {
+      if (game.id === 'lastcall') renderer.setHighlights([], { showBullRings: true });
       return;
     }
 
-    if (game.id === 'sniper') {
-      const target = game.targets[rd.sniperIdx];
-      renderer.setHighlights(target ? [target] : [], { showBullRings: false });
-      return;
+    if (game.patronsActive) {
+      renderer.setCrossingPatrons(true, game.patronSpeed || 0.38);
     }
 
-    if (game.id === 'cricket') {
-      const openTargets = game.numbers
-        .filter(n => (rd.cricketMarks[n] || 0) < 3)
-        .map(n => (n === 25 ? { type: 'bull', innerOnly: false, number: 25 } : { type: 'number', number: n }));
-      renderer.setHighlights(openTargets, { showBullRings: false });
-      return;
-    }
-
-    if (game.id === 'checkout') {
-      const dartsLeftInVisit = 3 - (rd.darts.length % 3);
-      const route =
-        getCheckoutRoute(rd.checkoutRemaining, dartsLeftInVisit, true) ||
-        getCheckoutRoute(rd.checkoutRemaining, 3, true);
-      const nextTarget = route && route.length ? parseBedToken(route[0]) : null;
-      renderer.setHighlights(nextTarget ? [nextTarget] : [], { showBullRings: false });
-      return;
-    }
-
-    if (game.id === 'bullseye') {
+    if (game.id === 'hotzone') {
+      renderer.setHotZone(true, game.sweepSpeed, game.sweepDir);
+    } else if (game.id === 'props') {
+      renderer.setPinnedProps(rd.props);
+    } else if (game.id === 'coasters') {
+      renderer.setCoasters(rd.coasters);
+    } else if (game.id === 'lastcall') {
       renderer.setHighlights([{ type: 'bull', innerOnly: false, number: 25 }], { showBullRings: true });
-      return;
     }
-
-    renderer.setHighlights([], { showBullRings: false });
     return;
   }
 
+  // Free Play 501
+  const beer = state.free.beerCount;
+  renderer.setCrowdStage(beer >= 5 ? 2 : beer >= 3 ? 1 : 0);
+  sound.setCrowdLevel(0.16 + (beer - 1) * 0.19);
   if (!state.free.won) {
-    const dartsLeftInVisit = 3 - state.free.visitDarts.length;
-    const route = getCheckoutRoute(state.free.score, dartsLeftInVisit || 3, state.free.doubleOut);
+    const dartsLeft = 3 - state.free.visitDarts.length;
+    const route = getCheckoutRoute(state.free.score, dartsLeft || 3, state.free.doubleOut);
     const nextTarget = route && route.length ? parseBedToken(route[0]) : null;
     renderer.setHighlights(nextTarget ? [nextTarget] : [], { showBullRings: false });
-  } else {
-    renderer.setHighlights([], { showBullRings: false });
   }
 }
 
-function handleDailyDartLanded(hit) {
+function handleDailyDartLanded(hit, patronHit = null) {
   const game = dailySeries.games[state.daily.currentIndex];
   const rd = state.daily.roundData;
-  let isObjectiveHit = false;
   let finishedRound = false;
 
-  if (game.id === 'high3') {
-    rd.totalScore += hit.score;
-    rd.darts.push({
-      hit,
-      label: hit.shortLabel,
-      sub: `${hit.score}`,
-      cls: hit.mult === 3 || hit.score === 50 ? 'special' : '',
-    });
-    if (hit.score === 60) showCallout('T20 · 60', '', 'brass');
-    else if (hit.score === 50) showCallout('BULL · 50', '', 'brass');
-    else showCallout(hit.isMiss ? 'MISS' : `${hit.shortLabel} · ${hit.score}`);
+  // If a strolling animal patron intercepted the dart in mid-air!
+  if (patronHit) {
+    rd.patronsHit += 1;
+    sound.playPatronHit();
+    renderer.spawnBurst(patronHit.nx, patronHit.ny, 'foam');
+    renderer.triggerImpactShake(7.5);
 
-    if (rd.darts.length >= game.maxDarts) {
-      if (rd.totalScore === 180) showCallout('180!', 'Maximum', 'brass');
-      finishedRound = true;
-    }
-  } else if (game.id === 'sniper') {
-    const target = game.targets[rd.sniperIdx];
-    const matched = hitMatchesTarget(hit, target);
-    isObjectiveHit = matched;
-    if (matched) {
-      rd.sniperIdx += 1;
-      showCallout(`HIT ${target.label}`, rd.sniperIdx < 3 ? `→ ${game.targets[rd.sniperIdx].label}` : 'Cleared', 'green');
+    if (game.id === 'lane') {
+      rd.totalScore = Math.max(0, rd.totalScore - 10);
+      showCallout(patronHit.shout, '-10 pts · Blocked!', 'crimson');
+      rd.darts.push({ hit: null, label: 'BONK!', sub: '-10', cls: 'bust' });
     } else {
-      showCallout(hit.isMiss ? 'MISS' : hit.shortLabel, `Aim ${target.label}`);
+      showCallout(patronHit.shout, 'Dart blocked!', 'crimson');
+      rd.darts.push({ hit: null, label: 'BONK!', sub: '0', cls: 'bust' });
     }
+
+    if (rd.darts.length >= game.maxDarts) finishedRound = true;
+  } else if (game.id === 'hotzone') {
+    const mult = getHotZoneMultiplier(hit, renderer.getHotZoneAngle());
+    const pts = hit.score * mult;
+    rd.totalScore += pts;
+    if (mult > 1) rd.hotHits += 1;
+
+    if (hit.isMiss) {
+      const gag = triggerMissGag(hit);
+      showCallout(gag.label, gag.sub);
+    } else {
+      sound.playImpact(hit, mult >= 2);
+      renderer.triggerImpactShake(mult === 3 ? 6 : 3);
+      if (mult === 3) {
+        renderer.spawnBurst(hit.nx, hit.ny, 'shatter', '#ffd478');
+        showCallout(`${hit.shortLabel} ×3 · ${pts}`, 'NEON HOT-ZONE!', 'brass');
+      } else if (mult === 2) {
+        showCallout(`${hit.shortLabel} ×2 · ${pts}`, 'Hot-zone edge', 'green');
+      } else {
+        showCallout(`${hit.shortLabel} · ${pts}`);
+      }
+    }
+
     rd.darts.push({
       hit,
-      label: hit.shortLabel,
-      sub: matched ? 'HIT' : '',
-      cls: matched ? 'hit-good' : '',
+      label: hit.isMiss ? 'WALL' : hit.shortLabel,
+      sub: mult > 1 ? `×${mult}` : `${pts}`,
+      cls: mult === 3 ? 'special' : mult === 2 ? 'hit-good' : '',
     });
-    if (rd.sniperIdx >= 3 || rd.darts.length >= game.maxDarts) {
-      finishedRound = true;
+
+    if (rd.darts.length >= game.maxDarts) finishedRound = true;
+  } else if (game.id === 'props') {
+    let hitProp = null;
+    for (const p of rd.props) {
+      if (!p.smashed && Math.hypot(hit.nx - p.nx, hit.ny - p.ny) <= p.hitRadius) {
+        hitProp = p;
+        break;
+      }
     }
-  } else if (game.id === 'cricket') {
-    const num = hit.number;
-    let added = 0;
-    if (game.numbers.includes(num)) {
-      const current = rd.cricketMarks[num] || 0;
-      added = Math.min(Math.max(0, 3 - current), hit.mult);
-      rd.cricketMarks[num] = current + added;
-    }
-    if (added > 0) {
-      isObjectiveHit = true;
-      const closedNow = rd.cricketMarks[num] >= 3;
+
+    if (hitProp) {
+      hitProp.smashed = true;
+      rd.smashedCount += 1;
+      sound.playShatter();
+      renderer.spawnBurst(hitProp.nx, hitProp.ny, 'shatter', hitProp.color);
+      renderer.triggerImpactShake(7);
       showCallout(
-        `${hit.shortLabel} +${added}`,
-        closedNow ? `${num === 25 ? 'Bull' : num} closed` : '',
+        'SHATTERED!',
+        rd.smashedCount === 3 ? 'All 3 destroyed!' : `${3 - rd.smashedCount} left on board`,
         'green'
       );
+      rd.darts.push({ hit, label: hitProp.label, sub: 'SMASH', cls: 'hit-good' });
+    } else if (hit.isMiss) {
+      const gag = triggerMissGag(hit);
+      showCallout(gag.label, gag.sub);
+      rd.darts.push({ hit, label: 'WALL', sub: 'miss', cls: '' });
     } else {
-      showCallout(hit.isMiss ? 'MISS' : hit.shortLabel);
+      sound.playImpact(hit, false);
+      renderer.triggerImpactShake(2.5);
+      showCallout(hit.shortLabel, `Aim for the ${activeTheme.propName.toLowerCase()}`);
+      rd.darts.push({ hit, label: hit.shortLabel, sub: 'miss', cls: '' });
     }
-    rd.darts.push({
-      hit,
-      label: hit.shortLabel,
-      sub: added > 0 ? `+${added}` : '',
-      cls: added > 0 ? 'hit-good' : '',
-    });
-    const totalMarks = game.numbers.reduce((s, n) => s + (rd.cricketMarks[n] || 0), 0);
-    if (totalMarks >= 9 || rd.darts.length >= game.maxDarts) {
-      finishedRound = true;
-    }
-  } else if (game.id === 'checkout') {
-    const nextRem = rd.checkoutRemaining - hit.score;
-    const isBust = nextRem < 0 || nextRem === 1 || (nextRem === 0 && !hit.isDouble);
 
-    if (isBust) {
-      sound.playBust();
-      rd.checkoutRemaining = rd.checkoutVisitStart;
-      rd.darts.push({ hit, label: hit.shortLabel, sub: 'BUST', cls: 'bust' });
-      showCallout('BUST', `Back to ${rd.checkoutRemaining}`, 'crimson');
-
-      if (rd.darts.length <= 3) {
-        while (rd.darts.length < 3) {
-          rd.darts.push({ hit: null, label: '—', sub: '', cls: 'bust', skipped: true });
-        }
-      } else {
-        finishedRound = true;
-      }
-    } else if (nextRem === 0 && hit.isDouble) {
-      isObjectiveHit = true;
-      rd.checkoutRemaining = 0;
-      rd.checkoutDone = true;
-      rd.darts.push({ hit, label: hit.shortLabel, sub: 'OUT', cls: 'hit-good' });
-      showCallout('CHECKOUT!', `${game.targetScore} out`, 'green');
-      finishedRound = true;
+    if (rd.smashedCount >= 3 || rd.darts.length >= game.maxDarts) finishedRound = true;
+  } else if (game.id === 'lane') {
+    if (hit.isMiss) {
+      const gag = triggerMissGag(hit);
+      showCallout(gag.label, gag.sub);
+      rd.darts.push({ hit, label: 'WALL', sub: '0', cls: '' });
     } else {
-      rd.checkoutRemaining = nextRem;
+      rd.totalScore += hit.score;
+      sound.playImpact(hit, hit.mult === 3 || hit.score === 50);
+      renderer.triggerImpactShake(hit.score >= 50 ? 5 : 2.5);
+      showCallout(`${hit.shortLabel} · +${hit.score}`, 'Clean lane!', hit.score >= 50 ? 'brass' : '');
       rd.darts.push({
         hit,
         label: hit.shortLabel,
-        sub: `${hit.score}`,
-        cls: hit.mult === 3 ? 'special' : '',
+        sub: `+${hit.score}`,
+        cls: hit.mult === 3 || hit.score === 50 ? 'special' : '',
       });
-      showCallout(hit.isMiss ? 'MISS' : `${hit.shortLabel} · ${hit.score}`, `${nextRem} left`);
-      if (rd.darts.length >= game.maxDarts) {
-        finishedRound = true;
+    }
+
+    if (rd.darts.length >= game.maxDarts) finishedRound = true;
+  } else if (game.id === 'coasters') {
+    let hitCoaster = null;
+    for (const c of rd.coasters) {
+      if (Math.hypot(hit.nx - c.nx, hit.ny - c.ny) <= c.hitRadius) {
+        hitCoaster = c;
+        break;
       }
     }
 
-    if (!finishedRound && rd.darts.length === 3) {
-      rd.checkoutVisitStart = rd.checkoutRemaining;
-    }
-  } else if (game.id === 'bullseye') {
-    const dartPts = scoreBullDart(hit);
-    isObjectiveHit = hit.isBull;
-    const mmTxt = `${hit.mm.toFixed(1)}mm`;
-    const cls = hit.number === 25 && hit.mult === 2 ? 'special' : hit.isBull ? 'hit-good' : '';
-    rd.darts.push({ hit, label: hit.isBull ? hit.shortLabel : mmTxt, sub: `+${dartPts}`, cls });
-    rd.totalScore = Math.min(100, rd.darts.reduce((s, d) => s + scoreBullDart(d.hit), 0));
-
-    if (hit.number === 25 && hit.mult === 2) {
-      showCallout('INNER BULL', mmTxt, 'brass');
-    } else if (hit.number === 25) {
-      showCallout('OUTER BULL', mmTxt, 'green');
+    if (hitCoaster) {
+      hitCoaster.spilled = true;
+      rd.spills += 1;
+      rd.totalScore = Math.max(0, rd.totalScore - 15);
+      sound.playPenaltyFoam();
+      renderer.spawnBurst(hitCoaster.nx, hitCoaster.ny, 'foam');
+      renderer.triggerDrunkSpike();
+      showCallout('SPILLED! -15', 'Penalty chug spike!', 'crimson');
+      rd.darts.push({ hit, label: 'SIP!', sub: '-15', cls: 'bust' });
+    } else if (hit.isMiss) {
+      const gag = triggerMissGag(hit);
+      showCallout(gag.label, gag.sub);
+      rd.darts.push({ hit, label: 'WALL', sub: '0', cls: '' });
     } else {
-      showCallout(mmTxt, `+${dartPts}`);
+      rd.totalScore += hit.score;
+      sound.playImpact(hit, hit.mult === 3 || hit.score === 50);
+      renderer.triggerImpactShake(hit.score >= 50 ? 5 : 2.5);
+      showCallout(`${hit.shortLabel} · +${hit.score}`, 'Clean throw', hit.score >= 50 ? 'brass' : '');
+      rd.darts.push({
+        hit,
+        label: hit.shortLabel,
+        sub: `+${hit.score}`,
+        cls: hit.mult === 3 || hit.score === 50 ? 'special' : '',
+      });
     }
 
-    if (rd.darts.length >= game.maxDarts) {
-      finishedRound = true;
+    if (rd.darts.length >= game.maxDarts) finishedRound = true;
+  } else if (game.id === 'lastcall') {
+    const dartPts = scoreBullDart(hit);
+    const mmTxt = `${hit.mm.toFixed(1)}mm`;
+    if (hit.isMiss) {
+      const gag = triggerMissGag(hit);
+      showCallout(gag.label, gag.sub);
+    } else {
+      sound.playImpact(hit, hit.isBull);
+      renderer.triggerImpactShake(hit.isBull ? 6.5 : 3);
+      if (hit.number === 25 && hit.mult === 2) {
+        renderer.spawnBurst(hit.nx, hit.ny, 'shatter', '#ffe299');
+        showCallout('PLASTERED BULL!', mmTxt, 'brass');
+      } else if (hit.number === 25) {
+        showCallout('OUTER BULL', mmTxt, 'green');
+      } else {
+        showCallout(mmTxt, `+${dartPts}`);
+      }
     }
+
+    const cls = hit.number === 25 && hit.mult === 2 ? 'special' : hit.isBull ? 'hit-good' : '';
+    rd.darts.push({
+      hit,
+      label: hit.isMiss ? 'WALL' : hit.isBull ? hit.shortLabel : mmTxt,
+      sub: `+${dartPts}`,
+      cls,
+    });
+    rd.totalScore = Math.min(100, rd.darts.reduce((s, d) => s + (d.hit ? scoreBullDart(d.hit) : 0), 0));
+
+    if (rd.darts.length >= game.maxDarts) finishedRound = true;
   }
-
-  sound.playImpact(hit, isObjectiveHit);
 
   if (finishedRound) {
     finishDailyRound();
   } else {
-    renderer.setHasDartInHand(true);
-    if (game.maxDarts === 6 && rd.darts.length === 3) {
+    if (game.maxDarts === 5 && rd.darts.length === 3) {
       rd.awaitingVisitClear = true;
       state.visitClearTimer = setTimeout(() => {
         if (state.playMode === 'daily' && state.daily.roundData === rd && rd.awaitingVisitClear) {
@@ -475,7 +517,7 @@ function handleDailyDartLanded(hit) {
         }
       }, 900);
     }
-    updateBoardHighlights();
+    syncBoardVisuals();
     renderAllUI();
   }
 }
@@ -483,25 +525,22 @@ function handleDailyDartLanded(hit) {
 function finishDailyRound() {
   const game = dailySeries.games[state.daily.currentIndex];
   const rd = state.daily.roundData;
-  const actualDartsUsed = rd.darts.filter(d => !d.skipped).length;
 
   let result;
-  if (game.id === 'high3') {
-    result = scoreHighThree(rd.totalScore);
-  } else if (game.id === 'sniper') {
-    result = scoreSniper(rd.sniperIdx, actualDartsUsed, game.maxDarts);
-  } else if (game.id === 'cricket') {
-    const totalMarks = game.numbers.reduce((s, n) => s + (rd.cricketMarks[n] || 0), 0);
-    result = scoreCricket(totalMarks, actualDartsUsed, game.maxDarts);
-  } else if (game.id === 'checkout') {
-    result = scoreCheckout(rd.checkoutDone, game.targetScore, rd.checkoutRemaining, actualDartsUsed);
+  if (game.id === 'hotzone') {
+    result = scoreHotZone(rd.totalScore, rd.hotHits);
+  } else if (game.id === 'props') {
+    result = scorePropSmash(rd.smashedCount, rd.darts.length, game.maxDarts);
+  } else if (game.id === 'lane') {
+    result = scoreWatchLane(rd.totalScore, rd.patronsHit);
+  } else if (game.id === 'coasters') {
+    result = scoreCoasters(rd.totalScore, rd.spills);
   } else {
-    result = scoreBullseyeRound(rd.darts.map(d => d.hit));
+    result = scoreLastCall(rd.darts.filter(d => d.hit).map(d => d.hit));
   }
 
   state.daily.roundComplete = true;
   state.isBoardLocked = true;
-  renderer.setHasDartInHand(false);
   state.daily.results[game.index] = result;
 
   if (!state.daily.practiceReplay) {
@@ -512,13 +551,13 @@ function finishDailyRound() {
   if (allComplete) sound.playSeriesComplete();
   else sound.playRoundComplete(result.tier === 'gold');
 
-  updateBoardHighlights();
+  syncBoardVisuals();
   renderAllUI();
 
   if (allComplete) {
     setTimeout(() => {
       if (state.playMode === 'daily') openSummaryModal();
-    }, 650);
+    }, 850);
   }
 }
 
@@ -533,6 +572,7 @@ function advanceDailyRound() {
 function init501Mode() {
   clearPendingTimers();
   renderer.clearDarts(false);
+  renderer.setSquintTarget(false);
   state.playMode = '501';
   state.isBoardLocked = false;
   state.free = {
@@ -549,9 +589,8 @@ function init501Mode() {
     awaitingPull: false,
   };
   renderer.setBeerCount(state.free.beerCount);
-  renderer.setHasDartInHand(true);
   scheduleNextHiccup(performance.now());
-  updateBoardHighlights();
+  syncBoardVisuals();
   renderAllUI();
 }
 
@@ -585,6 +624,7 @@ function handleFreeDartLanded(hit) {
   } else if (nextScore === 0) {
     sound.playImpact(hit, true);
     sound.playSeriesComplete();
+    renderer.spawnBurst(hit.nx, hit.ny, 'shatter', '#ffe299');
     f.score = 0;
     f.totalPoints += hit.score;
     f.visitDarts.push({ hit, label: hit.shortLabel, sub: 'OUT', cls: 'hit-good' });
@@ -592,22 +632,27 @@ function handleFreeDartLanded(hit) {
     f.bestVisit = Math.max(f.bestVisit, visitSum);
     f.won = true;
     state.isBoardLocked = true;
-    renderer.setHasDartInHand(false);
     showCallout('GAME SHOT!', hit.shortLabel, 'green');
     setTimeout(() => {
       if (state.playMode === '501' && state.free.won) openFreeWinModal(hit.shortLabel);
-    }, 550);
+    }, 650);
   } else {
-    sound.playImpact(hit, hit.score >= 50);
+    if (hit.isMiss) {
+      const gag = triggerMissGag(hit);
+      showCallout(gag.label, gag.sub);
+    } else {
+      sound.playImpact(hit, hit.score >= 50);
+      renderer.triggerImpactShake(hit.score >= 50 ? 5 : 2.5);
+      showCallout(`${hit.shortLabel} · ${hit.score}`, `${nextScore} left`);
+    }
     f.score = nextScore;
     f.totalPoints += hit.score;
     f.visitDarts.push({
       hit,
-      label: hit.shortLabel,
+      label: hit.isMiss ? 'WALL' : hit.shortLabel,
       sub: `${hit.score}`,
       cls: hit.mult === 3 || hit.score === 50 ? 'special' : '',
     });
-    showCallout(hit.isMiss ? 'MISS' : `${hit.shortLabel} · ${hit.score}`, `${nextScore} left`);
 
     if (f.visitDarts.length === 3) {
       const visitSum = f.visitDarts.reduce((s, d) => s + d.hit.score, 0);
@@ -618,14 +663,14 @@ function handleFreeDartLanded(hit) {
     }
   }
 
-  updateBoardHighlights();
+  syncBoardVisuals();
   renderAllUI();
 }
 
 function scheduleFreeVisitClear() {
   state.free.awaitingPull = true;
   clearPendingTimers();
-  state.visitClearTimer = setTimeout(pullFreeDarts, 900);
+  state.visitClearTimer = setTimeout(pullFreeDarts, 950);
 }
 
 function pullFreeDarts() {
@@ -635,7 +680,7 @@ function pullFreeDarts() {
   state.free.visitDarts = [];
   state.free.visitStartScore = state.free.score;
   state.free.awaitingPull = false;
-  updateBoardHighlights();
+  syncBoardVisuals();
   renderAllUI();
 }
 
@@ -645,24 +690,22 @@ function undoFreeDart() {
   const prev = state.free.undoStack.pop();
   Object.assign(state.free, prev);
   state.isBoardLocked = prev.won;
-  renderer.setHasDartInHand(!prev.won);
   renderer.clearDarts(false);
   for (const d of state.free.visitDarts) {
     if (d.hit) {
       renderer.embeddedDarts.push({
         nx: d.hit.nx,
         ny: d.hit.ny,
-        tiltX: 0,
-        tiltY: -0.055,
+        tiltAngle: -0.28,
         landTime: 0,
       });
     }
   }
-  updateBoardHighlights();
+  syncBoardVisuals();
   renderAllUI();
 }
 
-// ---- Aiming, Drunk Sway & Touch-First Throw Physics ----
+// ---- Squint & Snap Throw Physics ----
 function canAcceptThrow() {
   if (state.isBoardLocked || renderer.flyingDart || renderer.isDrinking()) return false;
   if (state.playMode === 'daily') {
@@ -675,44 +718,12 @@ function canAcceptThrow() {
   return true;
 }
 
-function computeThrowLanding() {
-  const inp = state.input;
-  const lvl = getCurrentBeerLevel();
-  const elapsedMs = performance.now() - inp.chargeStart;
-  const ringError = Math.abs(inp.ringRatio - 1.0);
-  const quickTap = elapsedMs < 85;
-
-  // Slightly looser natural grouping as pints climb, still rewards clean sweet-spot timing
-  const beerSpreadBonus = (lvl.beers - 1) * 0.0045;
-  let sigma;
-  let dropY = 0;
-
-  if (quickTap) {
-    sigma = 0.09 + beerSpreadBonus;
-    dropY = 0.045;
-  } else if (inp.sweetSpot) {
-    sigma = 0.0115 + beerSpreadBonus + inp.fatigue * 0.015;
-  } else {
-    sigma = 0.02 + beerSpreadBonus + Math.min(1.6, ringError) * 0.046 + inp.fatigue * 0.025;
-    if (inp.ringRatio > 1.35) {
-      dropY = (inp.ringRatio - 1.35) * 0.022;
-    }
-  }
-
-  const landNx = inp.driftedNx + gaussianRandom() * sigma;
-  const landNy = inp.driftedNy + dropY + gaussianRandom() * sigma;
-  return {
-    nx: Math.max(-RADII.SURROUND * 0.96, Math.min(RADII.SURROUND * 0.96, landNx)),
-    ny: Math.max(-RADII.SURROUND * 0.96, Math.min(RADII.SURROUND * 0.96, landNy)),
-    sweet: inp.sweetSpot && !quickTap,
-  };
-}
-
-function releaseThrow() {
-  if (!state.input.charging) return;
+function snapThrow() {
+  if (!state.input.squinting) return;
   const cancelled = state.input.cancelledOffBoard;
-  state.input.charging = false;
+  state.input.squinting = false;
   state.input.cancelledOffBoard = false;
+  renderer.setSquintTarget(false);
 
   if (cancelled || !canAcceptThrow()) return;
 
@@ -725,58 +736,43 @@ function releaseThrow() {
     pullFreeDarts();
   }
 
-  if (!state.hasThrownOnce) {
-    state.hasThrownOnce = true;
-  }
+  if (!state.hasThrownOnce) state.hasThrownOnce = true;
 
-  const { nx, ny, sweet } = computeThrowLanding();
-  sound.playThrow(sweet);
+  const inp = state.input;
+  const lvl = getCurrentBeerLevel();
+  const holdMs = performance.now() - inp.squintStart;
 
-  renderer.launchDart(nx, ny, () => {
-    const hit = evaluateHit(nx, ny);
+  const rushPenalty = holdMs < 180 ? 0.065 : holdMs < 280 ? 0.024 : 0;
+  const sigma = 0.012 + lvl.spreadBonus + rushPenalty + inp.fatigue * 0.04;
+  const landNx = Math.max(-1.42, Math.min(1.42, inp.driftedNx + gaussianRandom() * sigma));
+  const landNy = Math.max(-1.42, Math.min(1.42, inp.driftedNy + gaussianRandom() * sigma));
+
+  sound.playThrow(rushPenalty === 0 && inp.fatigue < 0.3);
+
+  renderer.launchDart(landNx, landNy, (tx, ty, tiltAngle, now) => {
+    // Check if a walking animal patron intercepted the dart in mid-air!
+    const patronHit = state.playMode === 'daily' ? renderer.checkPatronIntercept(tx, ty) : null;
+    if (patronHit) {
+      handleDailyDartLanded(null, patronHit);
+      return;
+    }
+
+    // Otherwise embed dart cleanly into the board
+    renderer.embeddedDarts.push({ nx: tx, ny: ty, tiltAngle, landTime: now });
+    const hit = evaluateHit(tx, ty);
     renderer.triggerHitFlash(hit);
-    if (state.playMode === 'daily') handleDailyDartLanded(hit);
+    if (state.playMode === 'daily') handleDailyDartLanded(hit, null);
     else handleFreeDartLanded(hit);
   });
 }
 
-// ---- Pointer & Mobile Touch Events ----
-function updatePointerCoords(e) {
-  const isTouch = e.pointerType === 'touch';
-  state.input.isTouch = isTouch;
-  const yOffset = isTouch ? -52 : 0;
-  const pos = renderer.screenToBoard(e.clientX, e.clientY, yOffset);
-
-  if (isTouch && state.input.charging) {
-    const rect = canvas.getBoundingClientRect();
-    state.input.cancelledOffBoard = e.clientY > rect.bottom + 36;
-  } else {
-    state.input.cancelledOffBoard = false;
-  }
-
-  state.input.baseNx = Math.max(-RADII.SURROUND, Math.min(RADII.SURROUND, pos.nx));
-  state.input.baseNy = Math.max(-RADII.SURROUND, Math.min(RADII.SURROUND, pos.ny));
-}
-
-canvas.addEventListener('pointerenter', e => {
-  if (e.pointerType !== 'touch') {
-    state.input.pointerInside = true;
-    updatePointerCoords(e);
-  }
-});
-
-canvas.addEventListener('pointerleave', () => {
-  if (!state.input.charging) {
-    state.input.pointerInside = false;
-  }
-});
-
+// ---- Pointer Events ----
 canvas.addEventListener('pointerdown', e => {
   if (e.button === 2) {
-    state.input.charging = false;
+    state.input.squinting = false;
+    renderer.setSquintTarget(false);
     return;
   }
-  // Allow tapping during beer gulp animation to finish sip cleanly
   if (renderer.isDrinking()) {
     renderer.skipDrinkAnimation();
     return;
@@ -795,49 +791,81 @@ canvas.addEventListener('pointerdown', e => {
 
   e.preventDefault();
   canvas.setPointerCapture(e.pointerId);
-  state.input.pointerId = e.pointerId;
-  state.input.pointerInside = true;
-  state.input.cancelledOffBoard = false;
-  updatePointerCoords(e);
 
-  state.input.charging = true;
-  state.input.chargeStart = performance.now();
-  state.input.ringRatio = 2.85;
-  state.input.sweetSpot = false;
+  const isTouch = e.pointerType === 'touch';
+  state.input.pointerId = e.pointerId;
+  state.input.isTouch = isTouch;
+  state.input.lastClientX = e.clientX;
+  state.input.lastClientY = e.clientY;
+  state.input.cancelledOffBoard = false;
+
+  if (renderer.zoomT > 0.72) {
+    const pos = renderer.screenToBoard(e.clientX, e.clientY, isTouch ? -48 : 0);
+    state.input.baseNx = Math.max(-1.25, Math.min(1.25, pos.nx));
+    state.input.baseNy = Math.max(-1.25, Math.min(1.25, pos.ny));
+  } else {
+    const rect = canvas.getBoundingClientRect();
+    const relX = (e.clientX - (rect.left + rect.width * 0.5)) / (rect.width * 0.5);
+    const relY = (e.clientY - (rect.top + rect.height * 0.5)) / (rect.height * 0.5);
+    state.input.baseNx = Math.max(-0.55, Math.min(0.55, relX * 0.45));
+    state.input.baseNy = Math.max(-0.55, Math.min(0.55, relY * 0.45 - (isTouch ? 0.14 : 0)));
+  }
+
+  state.input.squinting = true;
+  state.input.squintStart = performance.now();
+  state.input.chargeProgress = 0;
   state.input.fatigue = 0;
+
+  sound.playSquint();
+  renderer.setSquintTarget(true);
 });
 
 canvas.addEventListener('pointermove', e => {
-  if (e.pointerType === 'touch' && !state.input.charging) return;
-  state.input.pointerInside = true;
-  updatePointerCoords(e);
+  if (!state.input.squinting || (state.input.pointerId !== null && state.input.pointerId !== e.pointerId)) {
+    return;
+  }
+  const dx = e.clientX - state.input.lastClientX;
+  const dy = e.clientY - state.input.lastClientY;
+  state.input.lastClientX = e.clientX;
+  state.input.lastClientY = e.clientY;
+
+  const { dnx, dny } = renderer.screenDeltaToBoardDelta(dx, dy);
+  const steerGain = state.input.isTouch ? 1.18 : 1.05;
+  state.input.baseNx = Math.max(-1.32, Math.min(1.32, state.input.baseNx + dnx * steerGain));
+  state.input.baseNy = Math.max(-1.32, Math.min(1.32, state.input.baseNy + dny * steerGain));
+
+  if (state.input.isTouch) {
+    const rect = canvas.getBoundingClientRect();
+    state.input.cancelledOffBoard = e.clientY > rect.bottom + 36;
+  }
 });
 
 canvas.addEventListener('pointerup', e => {
-  if (state.input.charging && (state.input.pointerId === null || state.input.pointerId === e.pointerId)) {
-    updatePointerCoords(e);
-    releaseThrow();
-    if (e.pointerType === 'touch') {
-      state.input.pointerInside = false;
-    }
+  if (state.input.squinting && (state.input.pointerId === null || state.input.pointerId === e.pointerId)) {
+    snapThrow();
   }
   state.input.pointerId = null;
 });
 
 canvas.addEventListener('pointercancel', () => {
-  state.input.charging = false;
-  state.input.pointerInside = false;
+  state.input.squinting = false;
   state.input.cancelledOffBoard = false;
   state.input.pointerId = null;
+  renderer.setSquintTarget(false);
 });
 
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 
 window.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
-    if (state.input.charging) state.input.charging = false;
-    else if (!summaryModal.hidden) closeSummaryModal();
-    else if (!freeWinModal.hidden) freeWinModal.hidden = true;
+    if (state.input.squinting) {
+      state.input.squinting = false;
+      renderer.setSquintTarget(false);
+    } else if (!summaryModal.hidden) {
+      closeSummaryModal();
+    } else if (!freeWinModal.hidden) {
+      freeWinModal.hidden = true;
+    }
   } else if (
     (e.key === 'Enter' || e.key === ' ') &&
     state.playMode === 'daily' &&
@@ -865,7 +893,6 @@ function renderAllUI() {
   const officialDone = Boolean(store.days[todayKey] && store.days[todayKey].completed);
   const allDone = state.daily.results.every(Boolean);
   summaryOpenBtn.hidden = !isDaily || (!allDone && !officialDone);
-
   seriesStrip.hidden = !isDaily;
 
   if (isDaily) renderDailyUI();
@@ -899,56 +926,29 @@ function renderDailyUI() {
   if (state.daily.roundComplete && currentRes && rd.darts.length === 0) {
     metricMainValueEl.textContent = `${currentRes.points}`;
     objectiveLineEl.innerHTML = `<span class="obj-text">${currentRes.detail}</span><span class="obj-right">${currentRes.label}</span>`;
-  } else if (game.id === 'high3') {
+  } else if (game.id === 'hotzone') {
     metricMainValueEl.textContent = String(rd.totalScore);
-    objectiveLineEl.innerHTML = `<span class="obj-text">3 darts · score as high as you can</span><span class="obj-right">120+ gold</span>`;
-  } else if (game.id === 'sniper') {
-    metricMainValueEl.textContent = `${rd.sniperIdx}/3`;
+    objectiveLineEl.innerHTML = `<span class="obj-text">Hit the sweeping neon 3× spotlight</span><span class="obj-right">170+ gold</span>`;
+  } else if (game.id === 'props') {
+    metricMainValueEl.textContent = `${rd.smashedCount}/3`;
     objectiveLineEl.innerHTML = `
       <div class="obj-chips">
-        ${game.targets
-          .map((t, idx) => {
-            const cls = idx < rd.sniperIdx ? 'hit' : idx === rd.sniperIdx && !state.daily.roundComplete ? 'current' : '';
-            return `${idx > 0 ? '<span class="obj-arrow">&rarr;</span>' : ''}<span class="obj-chip ${cls}">${t.label}</span>`;
-          })
+        ${rd.props
+          .map(p => `<span class="obj-chip ${p.smashed ? 'hit' : 'current'}">${p.label}${p.smashed ? ' ✓' : ''}</span>`)
           .join('')}
       </div>
-      <span class="obj-right">hit in order</span>`;
-  } else if (game.id === 'cricket') {
-    const marks = game.numbers.reduce((s, n) => s + (rd.cricketMarks[n] || 0), 0);
-    metricMainValueEl.textContent = `${marks}/9`;
-    objectiveLineEl.innerHTML = `
-      <div class="cricket-inline">
-        ${game.numbers
-          .map(n => {
-            const m = rd.cricketMarks[n] || 0;
-            const closed = m >= 3;
-            return `<span class="cricket-item${closed ? ' closed' : ''}">${n === 25 ? 'Bull' : n}${renderCricketMarkSVG(m)}</span>`;
-          })
-          .join('')}
-      </div>
-      <span class="obj-right">close all 3</span>`;
-  } else if (game.id === 'checkout') {
-    metricMainValueEl.textContent = String(rd.checkoutRemaining);
-    const dartsInVisit = 3 - (rd.darts.length % 3);
-    const route =
-      getCheckoutRoute(rd.checkoutRemaining, dartsInVisit, true) ||
-      getCheckoutRoute(rd.checkoutRemaining, 3, true);
-    if (rd.checkoutDone) {
-      objectiveLineEl.innerHTML = `<span class="obj-text">Clean checkout on ${rd.darts[rd.darts.length - 1]?.label || 'double'}</span>`;
-    } else if (route) {
-      objectiveLineEl.innerHTML = `
-        <div class="obj-chips">
-          ${route.map((s, idx) => `${idx > 0 ? '<span class="obj-arrow">&rarr;</span>' : ''}<span class="obj-chip${idx === 0 ? ' current' : ''}">${s}</span>`).join('')}
-        </div>
-        <span class="obj-right">double out</span>`;
-    } else {
-      objectiveLineEl.innerHTML = `<span class="obj-text">Finish on a double</span><span class="obj-right">double out</span>`;
-    }
-  } else if (game.id === 'bullseye') {
-    const closest = rd.darts.length ? Math.min(...rd.darts.map(d => d.hit.mm)) : null;
+      <span class="obj-right">smash all 3</span>`;
+  } else if (game.id === 'lane') {
     metricMainValueEl.textContent = String(rd.totalScore);
-    objectiveLineEl.innerHTML = `<span class="obj-text">3 darts at center cork</span><span class="obj-right">${closest !== null ? `best ${closest.toFixed(1)}mm` : '0.0mm ideal'}</span>`;
+    objectiveLineEl.innerHTML = `<span class="obj-text">Score big · don't hit passing patrons</span><span class="obj-right">${rd.patronsHit} bonks</span>`;
+  } else if (game.id === 'coasters') {
+    metricMainValueEl.textContent = String(rd.totalScore);
+    objectiveLineEl.innerHTML = `<span class="obj-text">Dodge SIP coasters &amp; passing patrons</span><span class="obj-right">${rd.spills} spills</span>`;
+  } else if (game.id === 'lastcall') {
+    const validHits = rd.darts.filter(d => d.hit);
+    const closest = validHits.length ? Math.min(...validHits.map(d => d.hit.mm)) : null;
+    metricMainValueEl.textContent = String(rd.totalScore);
+    objectiveLineEl.innerHTML = `<span class="obj-text">Packed bar · plastered bullseye bounty</span><span class="obj-right">${closest !== null ? `best ${closest.toFixed(1)}mm` : '0.0mm ideal'}</span>`;
   }
 
   if (state.daily.roundComplete && currentRes) {
@@ -967,12 +967,14 @@ function renderDailyUI() {
     undoBtn.hidden = true;
     freeResetBtn.hidden = true;
 
-    const showingVisit2 = game.maxDarts === 6 && (rd.visitOffset === 3 || rd.darts.length > 3);
+    const showingVisit2 = game.maxDarts === 5 && (rd.visitOffset === 3 || rd.darts.length > 3);
     const startIdx = showingVisit2 ? 3 : 0;
-    const slice = rd.darts.slice(startIdx, startIdx + 3);
+    const slotCount = showingVisit2 ? 2 : 3;
+    const slice = rd.darts.slice(startIdx, startIdx + slotCount);
 
     visitSlotsEl.innerHTML = [0, 1, 2]
       .map(i => {
+        if (i >= slotCount) return `<div class="dart-slot" style="opacity:0.25"><span class="slot-label">·</span></div>`;
         const d = slice[i];
         if (!d) return `<div class="dart-slot"><span class="slot-label">&mdash;</span></div>`;
         return `<div class="dart-slot filled ${d.cls || ''}">
@@ -987,14 +989,10 @@ function renderDailyUI() {
     }).join('');
 
     turnStatusEl.textContent = renderer.isDrinking()
-      ? 'Having another pint…'
+      ? 'Downing another pint…'
       : !state.hasThrownOnce
-        ? 'Hold & release on brass ring'
-        : game.maxDarts === 6
-          ? showingVisit2
-            ? 'Visit 2 of 2'
-            : 'Visit 1 of 2'
-          : `${dartsLeft} dart${dartsLeft === 1 ? '' : 's'} left`;
+        ? 'Hold to squint · release to snap'
+        : `${dartsLeft} dart${dartsLeft === 1 ? '' : 's'} left`;
   }
 }
 
@@ -1021,7 +1019,7 @@ function render501UI() {
       store.doubleOut = !store.doubleOut;
       saveStore(store);
       state.free.doubleOut = store.doubleOut;
-      updateBoardHighlights();
+      syncBoardVisuals();
       renderAllUI();
     });
   }
@@ -1138,20 +1136,19 @@ function openFreeWinModal(lastDartLabel) {
 
 // ---- Controls ----
 modeSwitchBtn.addEventListener('click', () => {
-  if (state.playMode === 'daily') {
-    init501Mode();
-  } else {
+  if (state.playMode === 'daily') init501Mode();
+  else {
     state.playMode = 'daily';
     initDailyFromStore();
   }
 });
 
 beerTagEl.addEventListener('click', () => {
-  // In Free Play 501, tapping the Pint tag lets you order another beer (1 -> 5 -> 1)!
   if (state.playMode !== '501') return;
   if (renderer.isDrinking()) renderer.skipDrinkAnimation();
   const nextBeer = (state.free.beerCount % 5) + 1;
   state.free.beerCount = nextBeer;
+  syncBoardVisuals();
   if (nextBeer > 1) {
     sound.playDrink();
     const lvl = getBeerLevel(nextBeer);
@@ -1227,11 +1224,15 @@ resizeObserver.observe(boardFrame);
 window.addEventListener('resize', () => renderer.resize());
 
 // ---- Main Animation Loop ----
+let lastFrameTime = performance.now();
+
 function tick(now) {
+  const dtSec = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
+  lastFrameTime = now;
+
   const inp = state.input;
   const lvl = getCurrentBeerLevel();
 
-  // Occasional drunken hiccup jolt at Beer 3–5
   if (
     state.nextHiccupAt > 0 &&
     now >= state.nextHiccupAt &&
@@ -1243,41 +1244,35 @@ function tick(now) {
     scheduleNextHiccup(now);
   }
 
-  // Organic figure-8 drunk hand sway scaling with beers consumed!
   const t = now * 0.001 * lvl.swayFreq + inp.swaySeed;
-  const fatigueAmp = inp.charging ? inp.fatigue * 0.025 : 0;
-  const swayAmp = (inp.charging ? lvl.swayAmp * 0.85 : lvl.swayAmp) + fatigueAmp;
+  const fatigueAmp = inp.squinting ? inp.fatigue * 0.075 : 0;
+  const swayAmp = lvl.swayAmp + fatigueAmp + renderer.drunkSpike * 0.08;
   const swayX = (Math.sin(t * 1.45) * 0.62 + Math.cos(t * 2.35) * 0.38) * swayAmp;
-  const swayY = (Math.sin(t * 2.1) * 0.55 + Math.cos(t * 1.2) * 0.45) * swayAmp;
+  const swayY = (Math.sin(t * 2.15) * 0.56 + Math.cos(t * 1.2) * 0.44) * swayAmp;
 
   inp.driftedNx = inp.baseNx + swayX;
-  inp.driftedNy = inp.baseNy + swayY - renderer.hiccupOffset * 0.065;
+  inp.driftedNy = inp.baseNy + swayY - renderer.hiccupOffset * 0.11;
 
-  // Focus timing ring speed & sweet-spot window tighten progressively with beers!
-  if (inp.charging) {
-    const holdSec = (now - inp.chargeStart) / 1000;
-    const cycle = (Math.cos(holdSec * lvl.ringSpeed) + 1) * 0.5;
-    inp.ringRatio = 0.55 + cycle * 2.3;
-    inp.sweetSpot = Math.abs(inp.ringRatio - 1.0) <= lvl.sweetWindow;
-    inp.fatigue = holdSec > 2.0 ? Math.min(1, (holdSec - 2.0) / 2.2) : 0;
+  if (inp.squinting) {
+    const holdSec = (now - inp.squintStart) / 1000;
+    inp.chargeProgress = Math.min(1, holdSec / 0.32);
+    inp.fatigue = holdSec > 1.75 ? Math.min(1, (holdSec - 1.75) / 1.8) : 0;
   } else {
-    inp.ringRatio = 1;
-    inp.sweetSpot = false;
+    inp.chargeProgress = 0;
     inp.fatigue = 0;
   }
 
-  const showAim = inp.pointerInside && !inp.cancelledOffBoard && canAcceptThrow();
+  const showAim = inp.squinting && !inp.cancelledOffBoard && canAcceptThrow();
   renderer.setAimState({
     visible: showAim,
     nx: inp.driftedNx,
     ny: inp.driftedNy,
-    charging: inp.charging,
-    ringRatio: inp.ringRatio,
-    sweetSpot: inp.sweetSpot,
+    charging: inp.squinting,
+    chargeProgress: inp.chargeProgress,
     fatigue: inp.fatigue,
   });
 
-  renderer.render(now);
+  renderer.render(now, dtSec);
   requestAnimationFrame(tick);
 }
 

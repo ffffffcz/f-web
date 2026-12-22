@@ -532,6 +532,58 @@ a:focus-visible {
   padding-top: 0.25rem;
 }
 
+.dock-bet {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.dock-bet[hidden] {
+  display: none;
+}
+
+.bet-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.42rem;
+}
+
+.bet-btn {
+  height: 44px;
+  border-radius: 8px;
+  border: 1px solid rgba(214, 172, 99, 0.34);
+  background: rgba(214, 172, 99, 0.08);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  padding: 0 0.3rem;
+  transition: background-color var(--ease), border-color var(--ease), transform var(--ease);
+}
+
+.bet-btn:hover {
+  background: rgba(214, 172, 99, 0.16);
+  border-color: rgba(214, 172, 99, 0.65);
+}
+
+.bet-btn:active {
+  transform: scale(0.98);
+}
+
+.bet-name {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--brass);
+}
+
+.bet-desc {
+  font-size: 0.64rem;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
 .dock-play {
   display: flex;
   flex-direction: column;
