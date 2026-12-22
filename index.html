@@ -1,3 +1,5 @@
+---
+---
 <!doctype html>
 <html lang="en">
 <head>
@@ -29,30 +31,20 @@
 <h1>franky campuzano</h1>
 <div id="media"></div>
 <script>
-  const FOLDER = "media";
-  const OWNER = "ffffffcz";
-  const REPO = "f-web";
+  const files = {{ site.static_files | map: "path" | jsonify }}.filter(path =>
+    path.startsWith("/media/") && /\.(jpe?g|png|gif|webp|avif|mp4|webm)$/i.test(path));
 
-  async function showRandom() {
-    const res = await fetch(`https://api.github.com/repos/${OWNER}/${REPO}/contents/${FOLDER}`);
-    if (!res.ok) return;
-
-    const files = (await res.json()).filter(f =>
-      f.type === "file" && /\.(jpe?g|png|gif|webp|avif|mp4|webm)$/i.test(f.name));
-    if (!files.length) return;
-
-    const { name } = files[Math.floor(Math.random() * files.length)];
-    const isVideo = /\.(mp4|webm)$/i.test(name);
+  if (files.length) {
+    const path = files[Math.floor(Math.random() * files.length)];
+    const isVideo = /\.(mp4|webm)$/i.test(path);
     const el = document.createElement(isVideo ? "video" : "img");
 
     if (isVideo) el.autoplay = el.loop = el.muted = el.playsInline = true;
     else el.alt = "";
 
-    el.src = `${FOLDER}/${encodeURIComponent(name)}`;
+    el.src = path.split("/").map(encodeURIComponent).join("/");
     document.getElementById("media").append(el);
   }
-
-  showRandom();
 </script>
 </body>
 </html>
