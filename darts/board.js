@@ -212,6 +212,68 @@ function tintPatronForPub(img) {
   return { canvas: c, alphaMask, maskW, maskH };
 }
 
+/**
+ * Bake warm dim pub lighting strictly inside opaque pixels (source-atop) so foreground
+ * monkeys and bar-ledge glassware sit inside the cozy pub room rather than floating pasted-on.
+ */
+function tintSpriteForPub(img, kind = 'monkey') {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const g = c.getContext('2d');
+  g.drawImage(img, 0, 0);
+
+  g.globalCompositeOperation = 'source-atop';
+  if (kind === 'glass') {
+    const grad = g.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, 'rgba(255, 206, 128, 0.10)');
+    grad.addColorStop(0.55, 'rgba(128, 68, 24, 0.14)');
+    grad.addColorStop(1, 'rgba(24, 12, 5, 0.28)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, w, h);
+  } else {
+    // Warm overhead pub lamp rim + cozy dim room shadow along the lower torso
+    const grad = g.createLinearGradient(w * 0.65, 0, w * 0.25, h);
+    grad.addColorStop(0, 'rgba(255, 198, 118, 0.13)');
+    grad.addColorStop(0.45, 'rgba(112, 56, 20, 0.15)');
+    grad.addColorStop(1, 'rgba(18, 9, 4, 0.36)');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, w, h);
+  }
+
+  c._ready = true;
+  c.naturalWidth = w;
+  c.naturalHeight = h;
+  return c;
+}
+
+/**
+ * Create a lightweight cached tileable film-grain texture once so every layer
+ * (room backdrop, dartboard, patrons, monkey, glassware) shares one cohesive indie finish.
+ */
+function createFilmGrainCanvas(size = 128) {
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const g = c.getContext('2d');
+  const imgData = g.createImageData(size, size);
+  const d = imgData.data;
+  let seed = 918273645;
+  for (let i = 0; i < d.length; i += 4) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const v = (seed >>> 24) & 255;
+    // Slight warm tint in highlights, deep charcoal in lows
+    d[i] = Math.min(255, v + 8);
+    d[i + 1] = v;
+    d[i + 2] = Math.max(0, v - 10);
+    d[i + 3] = 22;
+  }
+  g.putImageData(imgData, 0, 0);
+  return c;
+}
+
 export class DartboardRenderer {
   constructor(canvas, initialThemeId = getThemeForDate()) {
     this.canvas = canvas;
@@ -220,6 +282,9 @@ export class DartboardRenderer {
     this.boardCache = document.createElement('canvas');
     this.boardCacheCtx = this.boardCache.getContext('2d');
     this.boardCacheSize = 512;
+
+    this.filmGrainCanvas = createFilmGrainCanvas(128);
+    this.filmGrainPattern = this.ctx.createPattern(this.filmGrainCanvas, 'repeat');
 
     this.width = 360;
     this.height = 460;
@@ -235,18 +300,24 @@ export class DartboardRenderer {
     this.prevCrowdStage = 0;
     this.crowdFade = 1;
 
-    // Load layered assets (wide pub stages, dedicated crisp zoom wall, monkey poses, low-poly pints, full-res patrons)
+    // Load layered assets (wide pub stages, dedicated crisp zoom wall, monkey poses, low-poly pints/shots, full-res patrons)
     this.bgImgs = [];
     this.zoomWallImg = null;
-    this.monkeyImgs = { aim: null, throw: null, drink: null };
-    this.pintImgs = {
-      full: loadImg('/darts/assets/pint_full.webp'),
-      empty: loadImg('/darts/assets/pint_empty.webp'),
-    };
-    this.shotImgs = {
-      full: loadImg('/darts/assets/shot_full.webp'),
-      empty: loadImg('/darts/assets/shot_empty.webp'),
-    };
+    this.monkeyImgs = { aim: null, throw: null, drink: null, shot: null };
+    this.pintImgs = { full: null, empty: null };
+    this.pintImgs.full = loadImg('/darts/assets/pint_full.webp', im => {
+      this.pintImgs.full = tintSpriteForPub(im, 'glass');
+    });
+    this.pintImgs.empty = loadImg('/darts/assets/pint_empty.webp', im => {
+      this.pintImgs.empty = tintSpriteForPub(im, 'glass');
+    });
+    this.shotImgs = { full: null, empty: null };
+    this.shotImgs.full = loadImg('/darts/assets/shot_full.webp', im => {
+      this.shotImgs.full = tintSpriteForPub(im, 'glass');
+    });
+    this.shotImgs.empty = loadImg('/darts/assets/shot_empty.webp', im => {
+      this.shotImgs.empty = tintSpriteForPub(im, 'glass');
+    });
     this.patronImgs = PATRON_SPRITES.map(p => {
       const entry = { ...p, img: null, tinted: null, alphaMask: null, maskW: 0, maskH: 0 };
       entry.img = loadImg(p.src, loaded => {
@@ -342,17 +413,26 @@ export class DartboardRenderer {
   }
 
   _loadThemeAssets() {
+    const activeTheme = this.themeId;
     this.bgImgs = this.theme.bgStages.map((stage, idx) =>
       loadImg(stage.src, () => {
+        if (this.themeId !== activeTheme) return;
         if (idx === this.crowdStage || idx === 0) this._updateImageMetrics();
       })
     );
-    this.zoomWallImg = loadImg(this.theme.zoomWall, () => this._updateImageMetrics());
-    this.monkeyImgs = {
-      aim: loadImg(this.theme.monkey.aim),
-      throw: loadImg(this.theme.monkey.throw),
-      drink: loadImg(this.theme.monkey.drink),
-    };
+    this.zoomWallImg = loadImg(this.theme.zoomWall, () => {
+      if (this.themeId === activeTheme) this._updateImageMetrics();
+    });
+    this.monkeyImgs = { aim: null, throw: null, drink: null, shot: null };
+    for (const pose of ['aim', 'throw', 'drink', 'shot']) {
+      const src = this.theme.monkey[pose];
+      if (!src) continue;
+      this.monkeyImgs[pose] = loadImg(src, im => {
+        if (this.themeId === activeTheme) {
+          this.monkeyImgs[pose] = tintSpriteForPub(im, 'monkey');
+        }
+      });
+    }
   }
 
   _getStageMeta(idx = this.crowdStage) {
@@ -1264,6 +1344,31 @@ export class DartboardRenderer {
       ctx.fillRect(0, 0, this.width, this.height);
     }
 
+    // 11. Unified indie pub color-grade + subtle cached film grain (ties backdrop, dartboard, patrons & monkey into one world)
+    ctx.fillStyle = 'rgba(255, 186, 98, 0.032)';
+    ctx.fillRect(0, 0, this.width, this.height);
+
+    const frameVig = ctx.createRadialGradient(
+      this.width * 0.5,
+      this.height * 0.46,
+      Math.min(this.width, this.height) * 0.36,
+      this.width * 0.5,
+      this.height * 0.5,
+      Math.max(this.width, this.height) * 0.78
+    );
+    frameVig.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    frameVig.addColorStop(1, 'rgba(12, 6, 3, 0.24)');
+    ctx.fillStyle = frameVig;
+    ctx.fillRect(0, 0, this.width, this.height);
+
+    if (this.filmGrainPattern) {
+      ctx.save();
+      ctx.globalAlpha = 0.22;
+      ctx.fillStyle = this.filmGrainPattern;
+      ctx.fillRect(0, 0, this.width, this.height);
+      ctx.restore();
+    }
+
     ctx.restore();
   }
 
@@ -1380,7 +1485,10 @@ export class DartboardRenderer {
       const easeLift = lift * lift * (3 - 2 * lift);
 
       if (drinkT >= 0.12 && drinkT <= 0.86) {
-        img = this.monkeyImgs.drink;
+        img =
+          isShot && this.monkeyImgs.shot && this.monkeyImgs.shot._ready
+            ? this.monkeyImgs.shot
+            : this.monkeyImgs.drink;
       }
       if (isShot) {
         // Punchy head-back shot slam!
@@ -1512,7 +1620,7 @@ export class DartboardRenderer {
     if (alpha <= 0.02) return;
     const total = this.monkeyAnim.drinking ? this.monkeyAnim.drinkTargetBeers : this.beerCount;
     const scale = Math.min(0.95, this.width / 390);
-    const rightX = this.width - 26 * scale;
+    const rightX = this.width - 36 * scale;
     const baseY = this.height * 0.922;
     const spacing = Math.min(36 * scale, (this.width * 0.44) / Math.max(1, total - 0.35));
     const pintH = 58 * scale;

@@ -609,117 +609,243 @@ class SoundEngine {
     // Crisp glass-rim rattle on slam
     this._playTone(ctx, 2150, slamT, 0.06, 0.045, 'sine');
 
-    // 4. Pub crowd "EYYY / WOOO!" cheer swell
-    [220, 293.66, 369.99].forEach((f, idx) => {
-      const t = slamT + 0.06 + idx * 0.025;
+    // 4. Satisfied monkey "AAH!" exhale + warm pub crowd cheer swell
+    const exhaleT = slamT + 0.08;
+    if (this.noiseBuffer) {
+      const exSrc = ctx.createBufferSource();
+      exSrc.buffer = this.noiseBuffer;
+      const exBp = ctx.createBiquadFilter();
+      exBp.type = 'bandpass';
+      exBp.frequency.setValueAtTime(1150, exhaleT);
+      exBp.frequency.exponentialRampToValueAtTime(760, exhaleT + 0.24);
+      exBp.Q.value = 2.4;
+      const exGain = ctx.createGain();
+      exGain.gain.setValueAtTime(0.001, exhaleT);
+      exGain.gain.linearRampToValueAtTime(0.075, exhaleT + 0.045);
+      exGain.gain.exponentialRampToValueAtTime(0.001, exhaleT + 0.28);
+      exSrc.connect(exBp);
+      exBp.connect(exGain);
+      exGain.connect(ctx.destination);
+      exSrc.start(exhaleT);
+      exSrc.stop(exhaleT + 0.3);
+    }
+
+    [196, 261.63, 329.63].forEach((f, idx) => {
+      const t = slamT + 0.07 + idx * 0.025;
       const osc = ctx.createOscillator();
       const bp = ctx.createBiquadFilter();
       const g = ctx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(f * 0.9, t);
-      osc.frequency.exponentialRampToValueAtTime(f * 1.18, t + 0.22);
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(f * 0.92, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.14, t + 0.2);
       bp.type = 'bandpass';
-      bp.frequency.value = 780 + idx * 140;
-      bp.Q.value = 3.2;
+      bp.frequency.value = 680 + idx * 120;
+      bp.Q.value = 2.2;
       g.gain.setValueAtTime(0.001, t);
-      g.gain.linearRampToValueAtTime(0.04, t + 0.08);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+      g.gain.linearRampToValueAtTime(0.036, t + 0.07);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
       osc.connect(bp);
       bp.connect(g);
       g.connect(ctx.destination);
       osc.start(t);
-      osc.stop(t + 0.44);
+      osc.stop(t + 0.4);
     });
   }
 
   /**
-   * Celebratory monkey pant-hoot / howl for hitting a Bullseye!
-   * - Outer Bull (25): excited double hoot ("ooh-AAH!")
-   * - Inner Double Bull (50): full ecstatic monkey howl ("ooh-ooh-AAH-AAH-WOOOHOOO!!")
+   * Celebratory organic monkey pant-hoot for hitting a Bullseye!
+   * Built from warm breathy vowel-shaped vocal syllables ("oo" closed hollow hoots +
+   * open warm "ah!" barks through dual formant filters + subtle breath noise & room warmth)
+   * — zero harsh FM siren buzz.
+   * - Outer Bull (25): bouncy double call ("ooh-AAH!")
+   * - Inner Double Bull (50): full jubilant monkey cheer ("ooh-ooh-AAH-AAH-WHOO!")
    */
   playMonkeyHowl(isDoubleBull = true) {
     const ctx = this._ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    const emitHoot = (start, dur, fStart, fPeak, fEnd, formantF, peakGain, vibRate = 24, vibDepth = 26) => {
-      const osc = ctx.createOscillator();
-      osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(fStart, start);
-      osc.frequency.exponentialRampToValueAtTime(fPeak, start + dur * 0.45);
-      osc.frequency.exponentialRampToValueAtTime(fEnd, start + dur);
+    // Shared warm vocal bus (rolls off harsh digital highs + adds tiny cozy pub room slapback)
+    const bus = ctx.createBiquadFilter();
+    bus.type = 'lowpass';
+    bus.frequency.value = 2150;
+    bus.Q.value = 0.7;
 
-      // Lively primate vocal flutter vibrato
+    const dry = ctx.createGain();
+    dry.gain.value = 0.95;
+    bus.connect(dry);
+    dry.connect(ctx.destination);
+
+    const slap = ctx.createDelay(0.12);
+    slap.delayTime.value = 0.048;
+    const slapGain = ctx.createGain();
+    slapGain.gain.value = 0.16;
+    bus.connect(slap);
+    slap.connect(slapGain);
+    slapGain.connect(ctx.destination);
+
+    const emitSyllable = ({
+      start,
+      dur,
+      fStart,
+      fPeak,
+      fEnd,
+      vowel = 'oo', // 'oo' (hollow lip-rounded hoot) or 'ah' (open excited bark)
+      vol = 0.13,
+      breath = 0.035,
+    }) => {
+      const peakT = start + dur * 0.42;
+
+      // 1. Warm vocal-cord core: pure fundamental sine + softer harmonic triangle
+      const fund = ctx.createOscillator();
+      fund.type = 'sine';
+      fund.frequency.setValueAtTime(fStart, start);
+      fund.frequency.exponentialRampToValueAtTime(fPeak, peakT);
+      fund.frequency.exponentialRampToValueAtTime(fEnd, start + dur);
+
+      const harm = ctx.createOscillator();
+      harm.type = vowel === 'ah' ? 'sawtooth' : 'triangle';
+      harm.frequency.setValueAtTime(fStart, start);
+      harm.frequency.exponentialRampToValueAtTime(fPeak, peakT);
+      harm.frequency.exponentialRampToValueAtTime(fEnd, start + dur);
+
+      // Gentle organic pitch quiver (7 Hz natural voice vibrato — subtle, never sci-fi FM!)
       const vib = ctx.createOscillator();
-      vib.frequency.value = vibRate;
-      const vibGain = ctx.createGain();
-      vibGain.gain.value = vibDepth;
-      vib.connect(vibGain);
-      vibGain.connect(osc.frequency);
+      vib.type = 'sine';
+      vib.frequency.value = vowel === 'ah' ? 8.5 : 6.2;
+      const vibG = ctx.createGain();
+      vibG.gain.value = vowel === 'ah' ? 9 : 5;
+      vib.connect(vibG);
+      vibG.connect(fund.frequency);
+      vibG.connect(harm.frequency);
 
-      // Vocal tract formant resonator (sweeps from "ooh" -> "aah")
+      // Mix fundamental cleanly with filtered vowel formants
+      const fundG = ctx.createGain();
+      fundG.gain.value = vowel === 'oo' ? 0.68 : 0.34;
+
+      const harmG = ctx.createGain();
+      harmG.gain.value = vowel === 'oo' ? 0.32 : 0.66;
+
+      // Vowel tract formants: "oo" = rounded 360/820Hz, "ah" = open 740/1380Hz
       const f1 = ctx.createBiquadFilter();
       f1.type = 'bandpass';
-      f1.frequency.setValueAtTime(formantF * 0.78, start);
-      f1.frequency.exponentialRampToValueAtTime(formantF * 1.25, start + dur * 0.45);
-      f1.frequency.exponentialRampToValueAtTime(formantF * 0.9, start + dur);
-      f1.Q.value = 3.4;
+      f1.frequency.setValueAtTime(vowel === 'oo' ? 350 : 640, start);
+      f1.frequency.exponentialRampToValueAtTime(vowel === 'oo' ? 460 : 860, peakT);
+      f1.frequency.exponentialRampToValueAtTime(vowel === 'oo' ? 380 : 690, start + dur);
+      f1.Q.value = vowel === 'oo' ? 2.6 : 3.2;
 
       const f2 = ctx.createBiquadFilter();
       f2.type = 'bandpass';
-      f2.frequency.value = formantF * 2.05;
-      f2.Q.value = 4.5;
-      const f2Gain = ctx.createGain();
-      f2Gain.gain.value = 0.4;
+      f2.frequency.setValueAtTime(vowel === 'oo' ? 820 : 1280, start);
+      f2.frequency.exponentialRampToValueAtTime(vowel === 'oo' ? 960 : 1540, peakT);
+      f2.Q.value = 3.8;
+      const f2G = ctx.createGain();
+      f2G.gain.value = vowel === 'oo' ? 0.28 : 0.55;
 
       const env = ctx.createGain();
-      env.gain.setValueAtTime(0.001, start);
-      env.gain.linearRampToValueAtTime(peakGain, start + Math.min(0.04, dur * 0.22));
-      env.gain.setValueAtTime(peakGain * 0.9, start + dur * 0.65);
-      env.gain.exponentialRampToValueAtTime(0.001, start + dur);
+      env.gain.setValueAtTime(0.0008, start);
+      env.gain.linearRampToValueAtTime(vol, start + Math.min(0.026, dur * 0.22));
+      env.gain.setValueAtTime(vol * 0.88, start + dur * 0.62);
+      env.gain.exponentialRampToValueAtTime(0.0008, start + dur);
 
-      osc.connect(f1);
-      osc.connect(f2);
+      fund.connect(fundG);
+      fundG.connect(env);
+
+      harm.connect(harmG);
+      harmG.connect(f1);
+      harmG.connect(f2);
       f1.connect(env);
-      f2.connect(f2Gain);
-      f2Gain.connect(env);
-      env.connect(ctx.destination);
+      f2.connect(f2G);
+      f2G.connect(env);
 
-      osc.start(start);
+      // 2. Soft breathy vocal aspiration layer (gives unmistakable organic mouth feel!)
+      if (this.noiseBuffer && breath > 0) {
+        const air = ctx.createBufferSource();
+        air.buffer = this.noiseBuffer;
+        const airBp = ctx.createBiquadFilter();
+        airBp.type = 'bandpass';
+        airBp.frequency.value = vowel === 'oo' ? 900 : 1480;
+        airBp.Q.value = 2.4;
+        const airEnv = ctx.createGain();
+        airEnv.gain.setValueAtTime(0.0005, start);
+        airEnv.gain.linearRampToValueAtTime(breath, start + Math.min(0.02, dur * 0.2));
+        airEnv.gain.exponentialRampToValueAtTime(0.0005, start + dur * 0.88);
+        air.connect(airBp);
+        airBp.connect(airEnv);
+        airEnv.connect(bus);
+        air.start(start);
+        air.stop(start + dur + 0.02);
+      }
+
+      env.connect(bus);
+      fund.start(start);
+      harm.start(start);
       vib.start(start);
-      osc.stop(start + dur + 0.03);
-      vib.stop(start + dur + 0.03);
+      fund.stop(start + dur + 0.025);
+      harm.stop(start + dur + 0.025);
+      vib.stop(start + dur + 0.025);
     };
 
     if (isDoubleBull) {
-      // Full ecstatic "ooh-ooh-AAH-AAH-HOOOOOO!!" chimp victory howl!
-      emitHoot(now + 0.02, 0.11, 340, 560, 440, 620, 0.14, 22, 18);
-      emitHoot(now + 0.14, 0.12, 410, 690, 520, 780, 0.16, 25, 24);
-      emitHoot(now + 0.27, 0.15, 520, 880, 640, 1020, 0.18, 28, 32);
-      emitHoot(now + 0.44, 0.36, 620, 1120, 720, 1180, 0.19, 26, 42);
+      // Bouncy organic chimp victory cheer: "ooh - ooh - AAH - AAH - WHOO!"
+      emitSyllable({ start: now + 0.02, dur: 0.095, fStart: 295, fPeak: 425, fEnd: 345, vowel: 'oo', vol: 0.12, breath: 0.028 });
+      emitSyllable({ start: now + 0.135, dur: 0.095, fStart: 335, fPeak: 475, fEnd: 380, vowel: 'oo', vol: 0.135, breath: 0.03 });
+      emitSyllable({ start: now + 0.255, dur: 0.125, fStart: 430, fPeak: 650, fEnd: 480, vowel: 'ah', vol: 0.15, breath: 0.048 });
+      emitSyllable({ start: now + 0.40, dur: 0.135, fStart: 475, fPeak: 720, fEnd: 520, vowel: 'ah', vol: 0.16, breath: 0.052 });
+      emitSyllable({ start: now + 0.56, dur: 0.26, fStart: 510, fPeak: 820, fEnd: 560, vowel: 'oo', vol: 0.15, breath: 0.042 });
     } else {
-      // Quick joyful outer-bull "ooh-AAH!" double hoot
-      emitHoot(now + 0.02, 0.11, 350, 590, 460, 680, 0.13, 22, 18);
-      emitHoot(now + 0.15, 0.18, 490, 860, 590, 980, 0.16, 26, 30);
+      // Quick charming outer-bull "ooh-AAH!" double hoot
+      emitSyllable({ start: now + 0.02, dur: 0.095, fStart: 310, fPeak: 445, fEnd: 360, vowel: 'oo', vol: 0.12, breath: 0.026 });
+      emitSyllable({ start: now + 0.135, dur: 0.145, fStart: 425, fPeak: 660, fEnd: 470, vowel: 'ah', vol: 0.145, breath: 0.045 });
     }
   }
 
+  /**
+   * Cute organic drunken glottal "hick!" (tiny intake breath + snappy vocal pop).
+   */
   playHiccup() {
     if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
+
+    // 1. Tiny sharp intake breath puff
+    if (this.noiseBuffer) {
+      const air = ctx.createBufferSource();
+      air.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(950, now);
+      bp.frequency.exponentialRampToValueAtTime(1650, now + 0.04);
+      bp.Q.value = 3.2;
+      const ag = ctx.createGain();
+      ag.gain.setValueAtTime(0.001, now);
+      ag.gain.linearRampToValueAtTime(0.045, now + 0.015);
+      ag.gain.exponentialRampToValueAtTime(0.001, now + 0.048);
+      air.connect(bp);
+      bp.connect(ag);
+      ag.connect(ctx.destination);
+      air.start(now);
+      air.stop(now + 0.055);
+    }
+
+    // 2. Quick voiced glottal "hick!" pitch jump with tight stop
     const osc = ctx.createOscillator();
+    const bp = ctx.createBiquadFilter();
     const gain = ctx.createGain();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(240, now);
-    osc.frequency.exponentialRampToValueAtTime(520, now + 0.065);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.055, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-    osc.connect(gain);
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(250, now + 0.012);
+    osc.frequency.exponentialRampToValueAtTime(510, now + 0.052);
+    bp.type = 'bandpass';
+    bp.frequency.value = 720;
+    bp.Q.value = 1.6;
+    gain.gain.setValueAtTime(0.001, now + 0.012);
+    gain.gain.linearRampToValueAtTime(0.068, now + 0.026);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.062);
+    osc.connect(bp);
+    bp.connect(gain);
     gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.09);
+    osc.start(now + 0.012);
+    osc.stop(now + 0.07);
   }
 
   playSquint() {
