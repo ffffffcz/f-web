@@ -94,3 +94,17 @@ export function recordDailyGameResult(store, dateKey, gameIndex, resultObj) {
   saveStore(store);
   return day;
 }
+
+/**
+ * Reset today's saved daily playthrough so the player can restart cleanly from Round I.
+ */
+export function resetTodayDaily(store, dateKey) {
+  if (store.days && store.days[dateKey]) {
+    delete store.days[dateKey];
+  }
+  if (store.lastCompletedDate === dateKey) {
+    store.lastCompletedDate = null;
+    store.streak = Math.max(0, (store.streak || 1) - 1);
+  }
+  saveStore(store);
+}

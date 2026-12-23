@@ -9,6 +9,7 @@ class SoundEngine {
 
     // Ambient pub soundscape state
     this.ambienceStarted = false;
+    this.jukeboxPlayedOnce = false;
     this.crowdLevel = 0.18; // 0..1 scales from Quiet Bar -> Packed Last Call
     this.drunkLevel = 0.0; // 0..1 makes the pub room acoustics warmer & slightly woozier
     this.ambienceMaster = null;
@@ -18,13 +19,90 @@ class SoundEngine {
     this.foleyTimer = null;
     this.jukeboxTimer = null;
     this.chordStep = 0;
+
+    this._bindUnlockListeners();
   }
 
-  setEnabled(val) {
+  _bindUnlockListeners() {
+    if (typeof window === 'undefined') return;
+    const onGesture = () => {
+      if (this.enabled) this.unlock();
+    };
+    // iOS Safari reliably unlocks Web Audio on touchend/click/pointerup; bind all common gestures
+    for (const evt of ['touchstart', 'touchend', 'pointerdown', 'pointerup', 'click', 'keydown']) {
+      window.addEventListener(evt, onGesture, { capture: true, passive: true });
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && this.enabled && this.ctx && this.ctx.state !== 'running') {
+          this.ctx.resume().catch(() => {});
+        }
+      });
+    }
+  }
+
+  /**
+   * Synchronously unlock Web Audio inside any user gesture (handles iOS Safari 'suspended' and 'interrupted' states).
+   */
+  unlock() {
+    if (!this.enabled) return null;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.audioSession && navigator.audioSession.type !== 'playback') {
+        navigator.audioSession.type = 'playback';
+      }
+    } catch {
+      // Ignore unsupported audioSession API
+    }
+
+    const ctx = this._ensureContext(true);
+    if (!ctx) return null;
+
+    if (ctx.state !== 'running') {
+      // Play a 1-sample silent buffer synchronously to wake iOS Safari's Web Audio hardware session
+      try {
+        const silent = ctx.createBuffer(1, 1, 22050);
+        const src = ctx.createBufferSource();
+        src.buffer = silent;
+        src.connect(ctx.destination);
+        src.start(0);
+      } catch {
+        // Ignore if context cannot start yet
+      }
+      ctx
+        .resume()
+        .then(() => this._onContextRunning())
+        .catch(() => {});
+    } else {
+      this._onContextRunning();
+    }
+    return ctx;
+  }
+
+  _onContextRunning() {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+    if (!this.ambienceStarted) {
+      this._startPubAmbience();
+    }
+    if (this.ambienceMaster) {
+      const target = this.enabled ? this._crowdGain() : 0.0001;
+      this.ambienceMaster.gain.setTargetAtTime(target, ctx.currentTime, 0.08);
+    }
+    // Kick off first subtle jukebox chord right away on unlock instead of waiting 2.4s
+    if (this.enabled && !this.jukeboxPlayedOnce && this.pubRoomBus) {
+      this.jukeboxPlayedOnce = true;
+      this._playJukeboxBar();
+    }
+  }
+
+  setEnabled(val, fromGesture = false) {
     this.enabled = Boolean(val);
+    if (this.enabled && (fromGesture || this.ctx)) {
+      this.unlock();
+    }
     if (this.ambienceMaster && this.ctx) {
       const target = this.enabled ? this._crowdGain() : 0.0001;
-      this.ambienceMaster.gain.setTargetAtTime(target, this.ctx.currentTime, 0.12);
+      this.ambienceMaster.gain.setTargetAtTime(target, this.ctx.currentTime, 0.1);
     }
   }
 
@@ -49,15 +127,25 @@ class SoundEngine {
     }
   }
 
-  _ensureContext() {
+  _ensureContext(fromGesture = false) {
     if (!this.enabled) return null;
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
+      this.ctx.onstatechange = () => {
+        if (this.ctx && this.ctx.state === 'running') {
+          this._onContextRunning();
+        }
+      };
     }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+    if (this.ctx.state !== 'running') {
+      this.ctx
+        .resume()
+        .then(() => {
+          if (this.ctx && this.ctx.state === 'running') this._onContextRunning();
+        })
+        .catch(() => {});
     }
     if (!this.noiseBuffer && this.ctx) {
       // Short transient noise buffer used ONLY for percussive SFX (dart whoosh, sisal thud, glass shatter)
@@ -67,7 +155,7 @@ class SoundEngine {
       for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
       this.noiseBuffer = buf;
     }
-    if (!this.ambienceStarted && this.ctx) {
+    if (!this.ambienceStarted && this.ctx && (fromGesture || this.ctx.state === 'running')) {
       this._startPubAmbience();
     }
     return this.ctx;
@@ -126,11 +214,16 @@ class SoundEngine {
     // 1. Cozy back-corner pub jukebox (soft muffled lounge/pub chords every ~2.4s)
     const scheduleJukebox = () => {
       if (this.enabled && this.ctx && this.ctx.state === 'running') {
+        this.jukeboxPlayedOnce = true;
         this._playJukeboxBar();
       }
       this.jukeboxTimer = setTimeout(scheduleJukebox, 2400);
     };
-    scheduleJukebox();
+    this.jukeboxTimer = setTimeout(scheduleJukebox, 2400);
+    if (this.enabled && ctx.state === 'running') {
+      this.jukeboxPlayedOnce = true;
+      this._playJukeboxBar();
+    }
 
     // 2. Conversational formant chatter phrases (scales density with crowdLevel)
     const scheduleChatter = () => {
@@ -612,8 +705,8 @@ class SoundEngine {
   }
 
   playHiccup() {
-    const ctx = this._ensureContext();
-    if (!ctx) return;
+    if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
+    const ctx = this.ctx;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();

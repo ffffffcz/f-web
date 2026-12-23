@@ -19,7 +19,7 @@ import {
 } from '/darts/daily.js';
 import { sound } from '/darts/audio.js';
 import { haptics } from '/darts/haptics.js';
-import { getActiveStreak, loadStore, recordDailyGameResult, saveStore } from '/darts/storage.js';
+import { getActiveStreak, loadStore, recordDailyGameResult, resetTodayDaily, saveStore } from '/darts/storage.js';
 import { getBeerLevel, getThemeForDate, THEMES } from '/darts/themes.js';
 
 // ---- DOM References ----
@@ -29,6 +29,7 @@ const editionTag = document.getElementById('edition-tag');
 const modeSwitchBtn = document.getElementById('mode-switch-btn');
 const summaryOpenBtn = document.getElementById('summary-open-btn');
 const soundToggleBtn = document.getElementById('sound-toggle');
+const settingsBtn = document.getElementById('settings-btn');
 
 const seriesStrip = document.getElementById('series-strip');
 const seriesStepsEl = document.getElementById('series-steps');
@@ -73,6 +74,12 @@ const freeWinSummary = document.getElementById('free-win-summary');
 const freeWinStats = document.getElementById('free-win-stats');
 const freePlayAgainBtn = document.getElementById('free-play-again-btn');
 const freeDismissBtn = document.getElementById('free-dismiss-btn');
+
+const settingsModal = document.getElementById('settings-modal');
+const settingsSubtitle = document.getElementById('settings-subtitle');
+const settingsSoundBtn = document.getElementById('settings-sound-btn');
+const resetPlaythroughBtn = document.getElementById('reset-playthrough-btn');
+const closeSettingsBtn = document.getElementById('close-settings-btn');
 
 // ---- Core Instances & State ----
 const store = loadStore();
@@ -905,6 +912,8 @@ window.addEventListener('keydown', e => {
     if (state.input.squinting) {
       state.input.squinting = false;
       renderer.setSquintTarget(false);
+    } else if (!settingsModal.hidden) {
+      closeSettingsModal();
     } else if (!summaryModal.hidden) {
       closeSummaryModal();
     } else if (!freeWinModal.hidden) {
@@ -914,7 +923,8 @@ window.addEventListener('keydown', e => {
     (e.key === 'Enter' || e.key === ' ') &&
     state.playMode === 'daily' &&
     state.daily.roundComplete &&
-    summaryModal.hidden
+    summaryModal.hidden &&
+    settingsModal.hidden
   ) {
     e.preventDefault();
     advanceDailyRound();
@@ -1226,12 +1236,69 @@ beerTagEl.addEventListener('click', () => {
   renderAllUI();
 });
 
-soundToggleBtn.addEventListener('click', () => {
+function syncSoundButtons() {
+  soundToggleBtn.setAttribute('aria-pressed', String(store.soundEnabled));
+  if (settingsSoundBtn) {
+    settingsSoundBtn.textContent = store.soundEnabled ? 'On' : 'Off';
+    settingsSoundBtn.classList.toggle('active', store.soundEnabled);
+  }
+}
+
+function toggleSoundFromGesture() {
   haptics.tap();
   store.soundEnabled = !store.soundEnabled;
-  sound.setEnabled(store.soundEnabled);
-  soundToggleBtn.setAttribute('aria-pressed', String(store.soundEnabled));
+  sound.setEnabled(store.soundEnabled, true);
+  syncSoundButtons();
   saveStore(store);
+}
+
+function openSettingsModal() {
+  syncSoundButtons();
+  settingsSubtitle.textContent =
+    state.playMode === 'daily'
+      ? "Restart today's 5-round playthrough from Pint 1."
+      : 'Start a fresh 501 game from Pint 1.';
+  settingsModal.hidden = false;
+}
+
+function closeSettingsModal() {
+  settingsModal.hidden = true;
+}
+
+function resetPlaythrough() {
+  haptics.tap();
+  closeSettingsModal();
+  closeSummaryModal();
+  freeWinModal.hidden = true;
+  if (renderer.isDrinking()) renderer.skipDrinkAnimation();
+
+  if (state.playMode === 'daily') {
+    resetTodayDaily(store, todayKey);
+    state.daily.practiceReplay = false;
+    state.daily.results = [null, null, null, null, null];
+    initDailyRound(0, false, false);
+    showCallout('Fresh Tab', 'Back to Pint #1');
+  } else {
+    state.free.beerCount = 1;
+    init501Mode();
+    showCallout('Fresh 501', 'Back to Pint #1');
+  }
+}
+
+soundToggleBtn.addEventListener('click', toggleSoundFromGesture);
+settingsSoundBtn.addEventListener('click', toggleSoundFromGesture);
+
+settingsBtn.addEventListener('click', () => {
+  haptics.tap();
+  openSettingsModal();
+});
+closeSettingsBtn.addEventListener('click', () => {
+  haptics.tap();
+  closeSettingsModal();
+});
+resetPlaythroughBtn.addEventListener('click', resetPlaythrough);
+settingsModal.addEventListener('click', e => {
+  if (e.target === settingsModal) closeSettingsModal();
 });
 
 summaryOpenBtn.addEventListener('click', () => {

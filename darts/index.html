@@ -39,6 +39,12 @@
             <line x1="16" y1="9" x2="22" y2="15"></line>
           </svg>
         </button>
+        <button type="button" id="settings-btn" class="icon-btn" aria-label="Settings" title="Settings">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
       </div>
     </header>
 
@@ -131,6 +137,27 @@
       <div class="modal-actions">
         <button type="button" id="free-play-again-btn" class="primary-pill full">Play Again</button>
         <button type="button" id="free-dismiss-btn" class="secondary-pill full">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div class="modal-backdrop" id="settings-modal" hidden role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card">
+      <div class="modal-eyebrow">Settings</div>
+      <h2 class="modal-title" id="settings-title">Pub Tab</h2>
+      <p class="modal-subtitle" id="settings-subtitle">Restart today's 5-round playthrough from Pint 1.</p>
+
+      <div class="settings-list">
+        <div class="settings-row">
+          <span class="settings-label">Pub Audio &amp; SFX</span>
+          <button type="button" id="settings-sound-btn" class="ghost-pill">On</button>
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" id="reset-playthrough-btn" class="danger-pill full">Reset Playthrough</button>
+        <button type="button" id="close-settings-btn" class="secondary-pill">Close</button>
       </div>
     </div>
   </div>
