@@ -1,5 +1,6 @@
 // Date-based Low-Poly 3D Pub themes (Christmas, New Year's 2027, Standard Pub),
-// crowd-staged animal bar backdrops, transparent monkey poses, and 5-beer drunk curve.
+// open crowd-staged animal pub backdrops (cleared beneath the dartboard),
+// cozy pub-matched high-res zoomed dart walls, transparent monkey poses, and 5-beer drunk curve.
 
 export const PATRON_SPRITES = [
   { id: 'raccoon', name: 'Raccoon Waiter', src: '/darts/assets/patron_raccoon.webp', shout: 'HEY!! MY PINTS!' },
@@ -12,16 +13,16 @@ export const THEMES = {
     label: 'Xmas',
     title: 'Christmas Pub',
     bgStages: [
-      '/darts/assets/bg_christmas_1.webp',
-      '/darts/assets/bg_christmas_2.webp',
-      '/darts/assets/bg_christmas_3.webp',
+      { src: '/darts/assets/bg_christmas_1.webp', cx: 0.842, cy: 0.439, rPlay: 0.050 },
+      { src: '/darts/assets/bg_christmas_2.webp', cx: 0.838, cy: 0.439, rPlay: 0.052 },
+      { src: '/darts/assets/bg_christmas_3.webp', cx: 0.840, cy: 0.439, rPlay: 0.051 },
     ],
+    zoomWall: '/darts/assets/zoom_christmas.webp',
     monkey: {
       aim: '/darts/assets/monkey_christmas_aim.webp',
       throw: '/darts/assets/monkey_christmas_throw.webp',
       drink: '/darts/assets/monkey_christmas_drink.webp',
     },
-    boardAnchor: { cx: 0.842, cy: 0.437, rPlay: 0.049 },
     propKind: 'ornament',
     propName: 'Ornaments',
     accent: '#e2b262',
@@ -42,16 +43,16 @@ export const THEMES = {
     label: '2027',
     title: "New Year's 2027 Pub",
     bgStages: [
-      '/darts/assets/bg_newyear_1.webp',
-      '/darts/assets/bg_newyear_2.webp',
-      '/darts/assets/bg_newyear_2.webp',
+      { src: '/darts/assets/bg_newyear_1.webp', cx: 0.842, cy: 0.440, rPlay: 0.051 },
+      { src: '/darts/assets/bg_newyear_2.webp', cx: 0.838, cy: 0.436, rPlay: 0.052 },
+      { src: '/darts/assets/bg_newyear_2.webp', cx: 0.838, cy: 0.436, rPlay: 0.052 },
     ],
+    zoomWall: '/darts/assets/zoom_newyear.webp',
     monkey: {
       aim: '/darts/assets/monkey_newyear_aim.webp',
       throw: '/darts/assets/monkey_newyear_throw.webp',
       drink: '/darts/assets/monkey_newyear_drink.webp',
     },
-    boardAnchor: { cx: 0.842, cy: 0.439, rPlay: 0.049 },
     propKind: 'star',
     propName: '2027 Stars',
     accent: '#eac675',
@@ -72,16 +73,16 @@ export const THEMES = {
     label: 'Pub',
     title: 'Standard Pub',
     bgStages: [
-      '/darts/assets/bg_pub_1.webp',
-      '/darts/assets/bg_pub_2.webp',
-      '/darts/assets/bg_pub_2.webp',
+      { src: '/darts/assets/bg_pub_1.webp', cx: 0.841, cy: 0.440, rPlay: 0.051 },
+      { src: '/darts/assets/bg_pub_2.webp', cx: 0.838, cy: 0.441, rPlay: 0.052 },
+      { src: '/darts/assets/bg_pub_2.webp', cx: 0.838, cy: 0.441, rPlay: 0.052 },
     ],
+    zoomWall: '/darts/assets/zoom_pub.webp',
     monkey: {
       aim: '/darts/assets/monkey_pub_aim.webp',
       throw: '/darts/assets/monkey_pub_throw.webp',
       drink: '/darts/assets/monkey_pub_drink.webp',
     },
-    boardAnchor: { cx: 0.843, cy: 0.437, rPlay: 0.048 },
     propKind: 'cap',
     propName: 'Bottle Caps',
     accent: '#d9ae62',
@@ -94,7 +95,7 @@ export const THEMES = {
       { label: 'POSTER!', sub: 'Pinned the pub flyer' },
       { label: 'BRICK!', sub: 'Sparks off the wall' },
       { label: 'LAMP!', sub: 'Clinked the sconce' },
-      { label: 'HEY!', sub: 'Watch the stools!' },
+      { label: 'WAINSCOT!', sub: 'Nicked the oak wall' },
     ],
   },
 };

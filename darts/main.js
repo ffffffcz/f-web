@@ -527,7 +527,7 @@ function handleDailyDartLanded(hit, patronHit = null) {
           rd.awaitingVisitClear = false;
           renderAllUI();
         }
-      }, 900);
+      }, 520);
     }
     syncBoardVisuals();
     renderAllUI();
@@ -765,21 +765,25 @@ function snapThrow() {
   sound.playThrow(rushPenalty === 0 && inp.fatigue < 0.3);
   haptics.throwSnap();
 
-  renderer.launchDart(landNx, landNy, (tx, ty, tiltAngle, now) => {
-    // Check if a walking animal patron intercepted the dart in mid-air!
-    const patronHit = state.playMode === 'daily' ? renderer.checkPatronIntercept(tx, ty) : null;
-    if (patronHit) {
-      handleDailyDartLanded(null, patronHit);
-      return;
-    }
+  renderer.launchDart(
+    landNx,
+    landNy,
+    (tx, ty, tiltAngle, now, patronHit = null) => {
+      // Mid-flight pixel-accurate patron interception!
+      if (patronHit) {
+        handleDailyDartLanded(null, patronHit);
+        return;
+      }
 
-    // Otherwise embed dart cleanly into the board
-    renderer.embeddedDarts.push({ nx: tx, ny: ty, tiltAngle, landTime: now });
-    const hit = evaluateHit(tx, ty);
-    renderer.triggerHitFlash(hit);
-    if (state.playMode === 'daily') handleDailyDartLanded(hit, null);
-    else handleFreeDartLanded(hit);
-  });
+      // Otherwise embed dart cleanly into the board
+      renderer.embeddedDarts.push({ nx: tx, ny: ty, tiltAngle, landTime: now });
+      const hit = evaluateHit(tx, ty);
+      renderer.triggerHitFlash(hit);
+      if (state.playMode === 'daily') handleDailyDartLanded(hit, null);
+      else handleFreeDartLanded(hit);
+    },
+    state.playMode === 'daily'
+  );
 }
 
 // ---- Pointer Events ----
@@ -791,7 +795,6 @@ canvas.addEventListener('pointerdown', e => {
   }
   if (renderer.isDrinking()) {
     renderer.skipDrinkAnimation();
-    return;
   }
   if (!canAcceptThrow()) return;
 

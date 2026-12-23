@@ -171,29 +171,45 @@ function loadImg(src, onReady) {
 }
 
 /**
- * Bake warm dim pub lighting onto bright low-poly patron cutouts so they sit naturally
- * inside the bar's warm tungsten ambience (overhead amber lamp + dimmer floor shadow).
+ * Bake warm dim pub lighting onto full-res low-poly patron cutouts (strictly inside opaque pixels)
+ * AND build a compact 1/4-res alpha mask for instant O(1) pixel-accurate dart hit testing.
  */
 function tintPatronForPub(img) {
+  const w = img.naturalWidth;
+  const h = img.naturalHeight;
   const c = document.createElement('canvas');
-  c.width = img.naturalWidth;
-  c.height = img.naturalHeight;
+  c.width = w;
+  c.height = h;
   const g = c.getContext('2d');
   g.drawImage(img, 0, 0);
 
   // Warm amber/mahogany pub tint strictly clipped to opaque sprite pixels (preserves 100% transparent background)
   g.globalCompositeOperation = 'source-atop';
-  const grad = g.createLinearGradient(0, 0, 0, c.height);
+  const grad = g.createLinearGradient(0, 0, 0, h);
   grad.addColorStop(0, 'rgba(240, 178, 96, 0.16)');
-  grad.addColorStop(0.45, 'rgba(96, 48, 20, 0.28)');
-  grad.addColorStop(1, 'rgba(18, 10, 6, 0.56)');
+  grad.addColorStop(0.45, 'rgba(96, 48, 20, 0.26)');
+  grad.addColorStop(1, 'rgba(18, 10, 6, 0.54)');
   g.fillStyle = grad;
-  g.fillRect(0, 0, c.width, c.height);
+  g.fillRect(0, 0, w, h);
+
+  // Compact alpha mask (~216x288) for zero-stall pixel-exact mid-flight collision
+  const maskW = Math.max(64, Math.round(w * 0.25));
+  const maskH = Math.max(64, Math.round(h * 0.25));
+  const mc = document.createElement('canvas');
+  mc.width = maskW;
+  mc.height = maskH;
+  const mg = mc.getContext('2d', { willReadFrequently: true });
+  mg.drawImage(img, 0, 0, maskW, maskH);
+  const rgba = mg.getImageData(0, 0, maskW, maskH).data;
+  const alphaMask = new Uint8Array(maskW * maskH);
+  for (let i = 0; i < alphaMask.length; i++) {
+    alphaMask[i] = rgba[i * 4 + 3];
+  }
 
   c._ready = true;
-  c.naturalWidth = img.naturalWidth;
-  c.naturalHeight = img.naturalHeight;
-  return c;
+  c.naturalWidth = w;
+  c.naturalHeight = h;
+  return { canvas: c, alphaMask, maskW, maskH };
 }
 
 export class DartboardRenderer {
@@ -219,13 +235,22 @@ export class DartboardRenderer {
     this.prevCrowdStage = 0;
     this.crowdFade = 1;
 
-    // Load layered assets
+    // Load layered assets (wide pub stages, dedicated crisp zoom wall, monkey poses, low-poly pints, full-res patrons)
     this.bgImgs = [];
+    this.zoomWallImg = null;
     this.monkeyImgs = { aim: null, throw: null, drink: null };
+    this.pintImgs = {
+      full: loadImg('/darts/assets/pint_full.webp'),
+      empty: loadImg('/darts/assets/pint_empty.webp'),
+    };
     this.patronImgs = PATRON_SPRITES.map(p => {
-      const entry = { ...p, img: null, tinted: null };
+      const entry = { ...p, img: null, tinted: null, alphaMask: null, maskW: 0, maskH: 0 };
       entry.img = loadImg(p.src, loaded => {
-        entry.tinted = tintPatronForPub(loaded);
+        const baked = tintPatronForPub(loaded);
+        entry.tinted = baked.canvas;
+        entry.alphaMask = baked.alphaMask;
+        entry.maskW = baked.maskW;
+        entry.maskH = baked.maskH;
       });
       return entry;
     });
@@ -238,9 +263,10 @@ export class DartboardRenderer {
 
     // Layout metrics
     this.imgRect = { x: 0, y: 0, w: 360, h: 480 };
-    this.baseBoard = { x: 300, y: 200, r: 22 };
-    this.curBoard = { x: 300, y: 200, r: 22, scale: 1 };
-    this.maxZoom = 4.5;
+    this.zoomRect = { x: 0, y: 0, w: 360, h: 480 };
+    this.baseBoard = { x: 290, y: 205, r: 26 };
+    this.curBoard = { x: 290, y: 205, r: 26, scale: 1 };
+    this.maxZoom = 3.6;
 
     // Drunk FX & juice state
     this.camRoll = 0;
@@ -274,11 +300,11 @@ export class DartboardRenderer {
     this.pinnedProps = [];
     this.coasters = [];
 
-    // Crossing Animal Patrons (walking directly across the dart lane!)
+    // Crossing Animal Patrons (emerging from behind left oak pillar -> exiting past right alcove wall)
     this.patronSystem = {
       enabled: false,
       speed: 0.38,
-      active: null, // { spriteIdx, dir, xNorm (-2.4..2.4 in board coords), yOffset, phase, spooked, spookTimer }
+      active: null,
       nextSpawnAt: 0,
       lastSpriteIdx: 1,
     };
@@ -289,10 +315,10 @@ export class DartboardRenderer {
       throwStart: 0,
       drinking: false,
       drinkStart: 0,
-      drinkDuration: 1450,
+      drinkDuration: 1050,
       drinkTargetBeers: 1,
       drinkOnDone: null,
-      squintCoil: 0, // 0..1 smoothly draws monkey arm/torso back as player squints!
+      squintCoil: 0,
     };
 
     this.aimState = {
@@ -308,16 +334,22 @@ export class DartboardRenderer {
   }
 
   _loadThemeAssets() {
-    this.bgImgs = this.theme.bgStages.map((src, idx) =>
-      loadImg(src, () => {
-        if (idx === 0) this._updateImageMetrics();
+    this.bgImgs = this.theme.bgStages.map((stage, idx) =>
+      loadImg(stage.src, () => {
+        if (idx === this.crowdStage || idx === 0) this._updateImageMetrics();
       })
     );
+    this.zoomWallImg = loadImg(this.theme.zoomWall, () => this._updateImageMetrics());
     this.monkeyImgs = {
       aim: loadImg(this.theme.monkey.aim),
       throw: loadImg(this.theme.monkey.throw),
       drink: loadImg(this.theme.monkey.drink),
     };
+  }
+
+  _getStageMeta(idx = this.crowdStage) {
+    const stages = this.theme.bgStages;
+    return stages[Math.max(0, Math.min(stages.length - 1, idx))];
   }
 
   setCrowdStage(stage) {
@@ -326,6 +358,7 @@ export class DartboardRenderer {
       this.prevCrowdStage = this.crowdStage;
       this.crowdStage = clamped;
       this.crowdFade = 0;
+      this._updateImageMetrics();
     }
   }
 
@@ -386,6 +419,10 @@ export class DartboardRenderer {
 
   setSquintTarget(squinting, holdMs = 0) {
     this.targetZoom = squinting ? 1 : 0;
+    if (squinting) {
+      // Immediately interrupt previous throw pose so rapid throws feel instant
+      this.monkeyAnim.throwUntil = 0;
+    }
     if (holdMs > 0) this.holdZoomUntil = performance.now() + holdMs;
   }
 
@@ -483,18 +520,19 @@ export class DartboardRenderer {
     this.flyingDart = null;
   }
 
-  launchDart(targetNx, targetNy, onLand) {
+  launchDart(targetNx, targetNy, onLand, checkPatron = false) {
     const now = performance.now();
     this.monkeyAnim.throwStart = now;
-    this.monkeyAnim.throwUntil = now + 1350;
-    this.holdZoomUntil = now + 820;
+    this.monkeyAnim.throwUntil = now + 540;
+    this.holdZoomUntil = now + 390;
     this.flyingDart = {
       startTime: now,
-      duration: 235,
+      duration: 210,
       targetNx,
       targetNy,
       tiltAngle: -0.24 + (Math.random() - 0.5) * 0.12,
       launchZoom: this.zoomT,
+      checkPatron: Boolean(checkPatron),
       onLand,
     };
   }
@@ -525,7 +563,7 @@ export class DartboardRenderer {
   _updateImageMetrics() {
     const w = this.width;
     const h = this.height;
-    const ref = this.bgImgs[0];
+    const ref = this.bgImgs[this.crowdStage] || this.bgImgs[0];
     const imgW = ref && ref._ready ? ref.naturalWidth : 900;
     const imgH = ref && ref._ready ? ref.naturalHeight : 1200;
 
@@ -536,11 +574,24 @@ export class DartboardRenderer {
     const drawY = (h - drawH) * 0.5;
     this.imgRect = { x: drawX, y: drawY, w: drawW, h: drawH };
 
-    const anchor = this.theme.boardAnchor;
+    const anchor = this._getStageMeta();
     this.baseBoard = {
       x: drawX + anchor.cx * drawW,
       y: drawY + anchor.cy * drawH,
       r: anchor.rPlay * drawW,
+    };
+
+    // High-res close-up dart wall rect (covers viewport cleanly centered on the brick alcove)
+    const zw = this.zoomWallImg && this.zoomWallImg._ready ? this.zoomWallImg.naturalWidth : 864;
+    const zh = this.zoomWallImg && this.zoomWallImg._ready ? this.zoomWallImg.naturalHeight : 1152;
+    const zScale = Math.max(w / zw, h / zh);
+    const zDrawW = zw * zScale;
+    const zDrawH = zh * zScale;
+    this.zoomRect = {
+      x: (w - zDrawW) * 0.5,
+      y: (h - zDrawH) * 0.5,
+      w: zDrawW,
+      h: zDrawH,
     };
 
     const targetPlayR = Math.min(w, h) * 0.325;
@@ -745,30 +796,133 @@ export class DartboardRenderer {
 
     if (ps.active) {
       const p = ps.active;
-      const spd = p.spooked ? ps.speed * 3.0 : ps.speed;
-      p.xNorm += p.dir * spd * dtSec * 3.4;
-      p.phase += dtSec * (p.spooked ? 18 : 7.4);
+      // Natural readable pace right across the dartboard lane; slightly brisker across the wide left pub aisle
+      const aisleBoost = p.xNorm < -3.2 ? 2.15 : 1.0;
+      const spd = (p.spooked ? ps.speed * 3.2 : ps.speed) * aisleBoost;
+      p.xNorm += p.dir * spd * dtSec * 3.6;
+      p.phase += dtSec * (p.spooked ? 18 : 7.4 * (aisleBoost > 1 ? 1.25 : 1));
       if (p.spooked) p.spookTimer = Math.max(0, p.spookTimer - dtSec);
 
-      // Despawn cleanly past the right viewport edge or behind the left bar aisle
-      if ((p.dir > 0 && p.xNorm > 3.5) || (p.dir < 0 && p.xNorm < -3.25)) {
+      // Despawn ONLY once completely off the right screen edge (+6.2) or off the left screen edge behind the monkey (-17.5)
+      if ((p.dir > 0 && p.xNorm > 6.2) || (p.dir < 0 && p.xNorm < -17.5)) {
         ps.active = null;
-        ps.nextSpawnAt = now + 1700 + Math.random() * 1800;
+        ps.nextSpawnAt = now + 1350 + Math.random() * 1550;
       }
     } else if (now >= ps.nextSpawnAt && !this.monkeyAnim.drinking) {
       const spriteIdx = (ps.lastSpriteIdx + 1) % this.patronImgs.length;
       ps.lastSpriteIdx = spriteIdx;
       const dir = Math.random() > 0.5 ? 1 : -1;
+      // When zoomed in, start just off-screen left (-5.2) or right (+5.2) so they arrive promptly;
+      // in wide view, enter cleanly from completely off the left or right edge of the pub!
+      const startLeft = this.zoomT > 0.55 ? -4.8 : -16.8;
       ps.active = {
         spriteIdx,
         dir,
-        xNorm: dir > 0 ? -3.15 : 3.4,
-        yOffset: (Math.random() - 0.5) * 0.22,
+        xNorm: dir > 0 ? startLeft : 5.9,
+        yOffset: (Math.random() - 0.5) * 0.2,
         phase: 0,
         spooked: false,
         spookTimer: 0,
       };
     }
+  }
+
+  /**
+   * Compute exact screen-space transform for a crossing patron strolling across the open diagonal pub floor.
+   * Shared by both _drawCrossingPatron and _hitTestPatronPixel so visuals & collision match 1:1.
+   */
+  _getPatronLayout(p, easeZ) {
+    const meta = this.patronImgs[p.spriteIdx];
+    const sprite = meta && (meta.tinted || meta.img);
+    if (!sprite || !sprite._ready) return null;
+
+    // Follow the real 1-point perspective wooden pub floor:
+    // Near dartboard (xNorm ~ 0): feet sit cleanly on the floor below the board (ny ~ +5.45)
+    // Walking left toward camera-foreground (xNorm < 0): floor angles down in front of the barstools
+    // and patron scales up naturally in perspective before passing behind your monkey off the left edge!
+    const leftForward = Math.max(0, -p.xNorm);
+    const wideWeight = 1 - easeZ;
+    const footNy = 5.45 + p.yOffset + leftForward * 0.36 * wideWeight;
+    const footPt = this.boardToScreen(p.xNorm, footNy);
+
+    const perspScale = 1 + Math.min(0.42, leftForward * 0.036) * wideWeight;
+    const drawH = this.curBoard.r * 7.55 * perspScale;
+    const drawW = drawH * (sprite.naturalWidth / sprite.naturalHeight);
+
+    const stepCycle = Math.abs(Math.sin(p.phase));
+    const strideBob = stepCycle * drawH * 0.022;
+    const waddleTilt = Math.sin(p.phase) * 0.03 + 0.022;
+    const spookHop = p.spooked ? Math.sin(p.spookTimer * Math.PI * 3) * drawH * 0.06 : 0;
+    const scaleY = 1 + (stepCycle - 0.5) * 0.026;
+    const scaleX = 1 / scaleY;
+
+    return {
+      meta,
+      sprite,
+      footPt,
+      tx: footPt.x,
+      ty: footPt.y - strideBob - spookHop,
+      sx: p.dir * scaleX,
+      sy: scaleY,
+      rot: waddleTilt + (p.spooked ? -0.14 : 0),
+      drawW,
+      drawH,
+    };
+  }
+
+  /**
+   * Pixel-accurate hit test against the crossing patron's opaque alpha mask at exact screen coords (screenX, screenY).
+   */
+  _hitTestPatronPixel(screenX, screenY, easeZ) {
+    const p = this.patronSystem.active;
+    if (!p || p.spooked) return null;
+    const L = this._getPatronLayout(p, easeZ);
+    if (!L || !L.meta.alphaMask) return null;
+
+    // Invert translate -> scale -> rotate from _drawCrossingPatron
+    const dx = screenX - L.tx;
+    const dy = screenY - L.ty;
+    const ux = dx / L.sx;
+    const uy = dy / L.sy;
+    const cosR = Math.cos(-L.rot);
+    const sinR = Math.sin(-L.rot);
+    const lx = ux * cosR - uy * sinR;
+    const ly = ux * sinR + uy * cosR;
+
+    const u = (lx + L.drawW * 0.5) / L.drawW;
+    const v = (ly + L.drawH * 0.93) / L.drawH;
+    if (u < 0 || u >= 1 || v < 0 || v >= 1) return null;
+
+    const cx = Math.floor(u * L.meta.maskW);
+    const cy = Math.floor(v * L.meta.maskH);
+    const mask = L.meta.alphaMask;
+    const mw = L.meta.maskW;
+    const mh = L.meta.maskH;
+
+    // Sample a tiny 3x3 neighborhood so grazing an ear or beer mug rim registers cleanly
+    let hitOpaque = false;
+    for (let oy = -1; oy <= 1 && !hitOpaque; oy++) {
+      const py = cy + oy;
+      if (py < 0 || py >= mh) continue;
+      for (let ox = -1; ox <= 1; ox++) {
+        const px = cx + ox;
+        if (px < 0 || px >= mw) continue;
+        if (mask[py * mw + px] > 48) {
+          hitOpaque = true;
+          break;
+        }
+      }
+    }
+    if (!hitOpaque) return null;
+
+    p.spooked = true;
+    p.spookTimer = 0.65;
+    return {
+      name: L.meta.name,
+      shout: L.meta.shout,
+      nx: (screenX - this.curBoard.x) / Math.max(10, this.curBoard.r),
+      ny: (screenY - this.curBoard.y) / Math.max(10, this.curBoard.r),
+    };
   }
 
   // ---- Main 60fps Frame Loop ----
@@ -779,7 +933,7 @@ export class DartboardRenderer {
 
     // 1. Update dynamic Squint & Snap zoom + crowd crossfade + monkey coil
     const desiredZoom = this.targetZoom > 0.5 || now < this.holdZoomUntil ? 1 : 0;
-    const zoomRate = desiredZoom > this.zoomT ? 10.5 : 4.8;
+    const zoomRate = desiredZoom > this.zoomT ? 11.5 : 7.2;
     this.zoomT += (desiredZoom - this.zoomT) * Math.min(1, dtSec * zoomRate);
     if (Math.abs(desiredZoom - this.zoomT) < 0.002) this.zoomT = desiredZoom;
 
@@ -842,6 +996,10 @@ export class DartboardRenderer {
     const curBoardR = this.baseBoard.r * curScale;
     this.curBoard = { x: curBoardX, y: curBoardY, r: curBoardR, scale: curScale };
 
+    // Smoothstep crossfade into the dedicated crisp high-res zoomed brick wall during Squint
+    const rawZoomFade = Math.max(0, Math.min(1, (easeZ - 0.22) / 0.56));
+    const zoomWallAlpha = rawZoomFade * rawZoomFade * (3 - 2 * rawZoomFade);
+
     // Drunk camera sway/roll + impact micro-shake
     const shakeX = this.shakeAmp > 0 ? (Math.random() - 0.5) * this.shakeAmp * 2 : 0;
     const shakeY = this.shakeAmp > 0 ? (Math.random() - 0.5) * this.shakeAmp * 2 : 0;
@@ -873,18 +1031,33 @@ export class DartboardRenderer {
     const bgW = this.imgRect.w * curScale;
     const bgH = this.imgRect.h * curScale;
 
-    const prevBg = this.bgImgs[this.prevCrowdStage];
-    const curBg = this.bgImgs[this.crowdStage];
-    if (this.crowdFade < 1 && prevBg && prevBg._ready) {
-      ctx.drawImage(prevBg, bgX, bgY, bgW, bgH);
-      if (curBg && curBg._ready) {
-        ctx.save();
-        ctx.globalAlpha = this.crowdFade;
+    if (zoomWallAlpha < 0.99) {
+      const prevBg = this.bgImgs[this.prevCrowdStage];
+      const curBg = this.bgImgs[this.crowdStage];
+      if (this.crowdFade < 1 && prevBg && prevBg._ready) {
+        ctx.drawImage(prevBg, bgX, bgY, bgW, bgH);
+        if (curBg && curBg._ready) {
+          ctx.save();
+          ctx.globalAlpha = this.crowdFade;
+          ctx.drawImage(curBg, bgX, bgY, bgW, bgH);
+          ctx.restore();
+        }
+      } else if (curBg && curBg._ready) {
         ctx.drawImage(curBg, bgX, bgY, bgW, bgH);
-        ctx.restore();
       }
-    } else if (curBg && curBg._ready) {
-      ctx.drawImage(curBg, bgX, bgY, bgW, bgH);
+    }
+
+    // 2b. Dedicated Crisp High-Res Close-Up Brick Wall during Squint (zero blurry upscaling!)
+    if (zoomWallAlpha > 0.01 && this.zoomWallImg && this.zoomWallImg._ready) {
+      const zScaleBoost = 0.94 + 0.06 * easeZ;
+      const zW = this.zoomRect.w * zScaleBoost;
+      const zH = this.zoomRect.h * zScaleBoost;
+      const zX = this.width * 0.5 - zW * 0.5;
+      const zY = this.height * 0.5 - zH * 0.5;
+      ctx.save();
+      ctx.globalAlpha = zoomWallAlpha;
+      ctx.drawImage(this.zoomWallImg, zX, zY, zW, zH);
+      ctx.restore();
     }
 
     if (easeZ < 0.75) {
@@ -966,7 +1139,7 @@ export class DartboardRenderer {
     const sorted = [...this.embeddedDarts].sort((a, b) => a.ny - b.ny);
     for (const d of sorted) this._drawEmbeddedDart(ctx, d, now);
 
-    // 5. WALKING ANIMAL PATRON STROLLING ACROSS THE PUB FLOOR IN FRONT OF THE DARTBOARD
+    // 5. WALKING ANIMAL PATRON (strolling edge-to-edge across the open wooden pub floor!)
     if (this.patronSystem.active) {
       this._drawCrossingPatron(ctx, this.patronSystem.active, easeZ);
     }
@@ -974,14 +1147,26 @@ export class DartboardRenderer {
     // 6. Shatter / Foam / Brick particles
     this._drawParticles(ctx);
 
-    // 7. Flying 3D dart
+    // 7. Flying 3D dart + mid-flight pixel-accurate patron interception!
     if (this.flyingDart) {
       const f = this.flyingDart;
       const rawT = Math.min(1, (now - f.startTime) / f.duration);
-      if (rawT >= 1) {
+
+      // Check pixel-exact patron collision mid-flight right as the dart crosses the walkway plane!
+      let intercepted = null;
+      if (f.checkPatron && this.patronSystem.active && !this.patronSystem.active.spooked && rawT >= 0.52 && rawT <= 0.88) {
+        const dartPos = this._computeFlyingDartPos(f, rawT, easeZ);
+        intercepted = this._hitTestPatronPixel(dartPos.x, dartPos.y, easeZ);
+      }
+
+      if (intercepted) {
         const cb = f.onLand;
         this.flyingDart = null;
-        if (cb) cb(f.targetNx, f.targetNy, f.tiltAngle, now);
+        if (cb) cb(intercepted.nx, intercepted.ny, f.tiltAngle, now, intercepted);
+      } else if (rawT >= 1) {
+        const cb = f.onLand;
+        this.flyingDart = null;
+        if (cb) cb(f.targetNx, f.targetNy, f.tiltAngle, now, null);
       } else {
         this._drawFlyingDart(ctx, f, rawT, easeZ);
       }
@@ -1035,57 +1220,26 @@ export class DartboardRenderer {
   }
 
   /**
-   * Draw an animated low-poly animal patron walking along the wooden pub floor aisle
-   * in front of the dartboard wall:
-   * - Wide view: grounded on the pub floor with a contact shadow, real-life animal scale,
-   *   warm pub lighting, stepping behind the foreground bar rail & monkey.
-   * - Squint zoom: feet stay naturally below frame on the floor while their head, ears,
-   *   shoulders, and raised beer tray glide across the dartboard in front of the thrower.
+   * Draw an animated full-res low-poly animal patron walking naturally edge-to-edge
+   * across the open wooden pub floor (passing behind the foreground monkey & bar rail on the left).
    */
   _drawCrossingPatron(ctx, p, easeZ) {
-    const meta = this.patronImgs[p.spriteIdx];
-    const sprite = meta && (meta.tinted || meta.img);
-    if (!sprite || !sprite._ready) return;
-
-    // Ground feet firmly on the wooden pub floor aisle (~+5.65 board radii below board center)
-    // with a slight perspective slope along the floor planks
-    const floorSlope = p.xNorm * 0.08;
-    const footNy = 5.65 + p.yOffset + floorSlope;
-    const footPt = this.boardToScreen(p.xNorm, footNy);
-
-    // Real pub patron height (~7.65× board radius) so feet touch the floor and head/tray cross the board!
-    const perspBoost = 1 + (p.xNorm < 0 ? 0.02 : 0.0) * Math.min(1, Math.abs(p.xNorm));
-    const drawH = this.curBoard.r * 7.65 * perspBoost;
-    const drawW = drawH * (sprite.naturalWidth / sprite.naturalHeight);
-
-    // Smoothly fade in/out when emerging from behind the left bar counter aisle
-    const leftEdgeFade = Math.max(0, Math.min(1, (p.xNorm - -3.15) / 0.85));
-    const rightEdgeFade = Math.max(0, Math.min(1, (3.5 - p.xNorm) / 0.65));
-    const edgeAlpha = Math.min(leftEdgeFade, rightEdgeFade);
-    if (edgeAlpha <= 0.02) return;
-
-    // Two-beat natural walk stride: subtle vertical lift, forward lean, gentle squash-stretch
-    const stepCycle = Math.abs(Math.sin(p.phase));
-    const strideBob = stepCycle * drawH * 0.022;
-    const waddleTilt = Math.sin(p.phase) * 0.032 + 0.025; // slight natural forward lean
-    const spookHop = p.spooked ? Math.sin(p.spookTimer * Math.PI * 3) * drawH * 0.06 : 0;
-    const scaleY = 1 + (stepCycle - 0.5) * 0.028;
-    const scaleX = 1 / scaleY;
+    const L = this._getPatronLayout(p, easeZ);
+    if (!L) return;
 
     ctx.save();
-    ctx.globalAlpha = edgeAlpha;
 
     // 1. Grounded floor contact shadow under the patron's feet (visible in wide bar view)
     if (easeZ < 0.72) {
       ctx.save();
-      ctx.globalAlpha = edgeAlpha * (1 - easeZ * 1.3) * 0.52;
+      ctx.globalAlpha = (1 - easeZ * 1.3) * 0.52;
       ctx.fillStyle = '#090604';
       ctx.beginPath();
       ctx.ellipse(
-        footPt.x,
-        footPt.y + drawH * 0.01,
-        drawW * 0.34,
-        Math.max(3, drawH * 0.042),
+        L.footPt.x,
+        L.footPt.y + L.drawH * 0.01,
+        L.drawW * 0.34,
+        Math.max(3, L.drawH * 0.04),
         0,
         0,
         Math.PI * 2
@@ -1095,39 +1249,39 @@ export class DartboardRenderer {
     }
 
     // 2. Soft depth shadow cast onto the dartboard wall when zoomed in and crossing the board
-    if (easeZ > 0.15 && Math.abs(p.xNorm) < 1.8) {
+    if (easeZ > 0.15 && Math.abs(p.xNorm) < 2.2) {
       const boardPt = this.boardToScreen(p.xNorm, 0.2);
       ctx.save();
-      ctx.globalAlpha = edgeAlpha * easeZ * 0.26;
+      ctx.globalAlpha = easeZ * 0.24;
       const castGrad = ctx.createRadialGradient(
         boardPt.x,
         boardPt.y,
         this.curBoard.r * 0.15,
         boardPt.x,
         boardPt.y,
-        this.curBoard.r * 1.05
+        this.curBoard.r * 1.15
       );
       castGrad.addColorStop(0, 'rgba(6, 4, 3, 0.9)');
       castGrad.addColorStop(1, 'rgba(6, 4, 3, 0)');
       ctx.fillStyle = castGrad;
       ctx.fillRect(
-        this.curBoard.x - this.curBoard.r * 1.4,
-        this.curBoard.y - this.curBoard.r * 1.4,
-        this.curBoard.r * 2.8,
-        this.curBoard.r * 2.8
+        this.curBoard.x - this.curBoard.r * 1.5,
+        this.curBoard.y - this.curBoard.r * 1.5,
+        this.curBoard.r * 3.0,
+        this.curBoard.r * 3.0
       );
       ctx.restore();
     }
 
-    // 3. Draw warm-pub-lit walking patron anchored firmly at their feet
-    ctx.translate(footPt.x, footPt.y - strideBob - spookHop);
-    ctx.scale(p.dir * scaleX, scaleY);
-    ctx.rotate(waddleTilt + (p.spooked ? -0.14 : 0));
+    // 3. Draw full-res warm-pub-lit walking patron anchored firmly at their feet
+    ctx.translate(L.tx, L.ty);
+    ctx.scale(L.sx, L.sy);
+    ctx.rotate(L.rot);
 
-    // Slight out-of-focus foreground darkening when player is squinting past them at the distant board
     ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-    ctx.shadowBlur = Math.max(6, drawH * 0.025);
-    ctx.drawImage(sprite, -drawW * 0.5, -drawH * 0.93, drawW, drawH);
+    ctx.shadowBlur = Math.max(6, L.drawH * 0.02);
+    ctx.drawImage(L.sprite, -L.drawW * 0.5, -L.drawH * 0.93, L.drawW, L.drawH);
+
     ctx.restore();
   }
 
@@ -1248,111 +1402,48 @@ export class DartboardRenderer {
   }
 
   /**
-   * Draw 1..5 stylized low-poly pint glasses stacking up on the foreground wooden counter!
+   * Draw 1..5 stylized low-poly 3D pub pint glasses stacking up on the foreground wooden ledge!
    */
   _drawForegroundPints(ctx, bgX, bgY, bgW, bgH, alpha, drinkT) {
     if (alpha <= 0.02) return;
     const total = this.monkeyAnim.drinking ? this.monkeyAnim.drinkTargetBeers : this.beerCount;
-    const scale = Math.min(0.88, this.width / 420);
-    const rightX = this.width - 24 * scale;
-    const baseY = this.height * 0.915;
-    const spacing = Math.min(34 * scale, (this.width * 0.44) / Math.max(1, total - 0.35));
+    const scale = Math.min(0.95, this.width / 390);
+    const rightX = this.width - 26 * scale;
+    const baseY = this.height * 0.922;
+    const spacing = Math.min(36 * scale, (this.width * 0.44) / Math.max(1, total - 0.35));
+    const pintH = 58 * scale;
 
     ctx.save();
     ctx.globalAlpha = alpha;
     for (let i = 0; i < total; i++) {
       const isNewest = i === total - 1;
-      // Hide newest pint from bar counter while monkey has it lifted to its mouth!
+      // Hide newest pint from bar ledge while monkey has it lifted to its mouth!
       if (isNewest && drinkT > 0.14 && drinkT < 0.88) continue;
 
       const px = rightX - (total - 1 - i) * spacing;
       const py = baseY - (total - 1 - i) * (5 * scale);
-      const fill = isNewest ? 0.84 : 0.07;
-      this._drawLowPolyPint(ctx, px, py, scale, fill);
-    }
-    ctx.restore();
-  }
+      const sprite = isNewest ? this.pintImgs.full : this.pintImgs.empty;
 
-  _drawLowPolyPint(ctx, x, y, s, fillRatio) {
-    const gh = 48 * s;
-    const tw = 26 * s;
-    const bw = 18 * s;
+      if (sprite && sprite._ready) {
+        const aspect = sprite.naturalWidth / sprite.naturalHeight;
+        const drawH = isNewest ? pintH * 1.05 : pintH * 0.98;
+        const drawW = drawH * aspect;
 
-    ctx.save();
-    ctx.translate(x, y);
-
-    // Table shadow
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.42)';
-    ctx.beginPath();
-    ctx.ellipse(-2 * s, 2 * s, bw * 0.65, 3.8 * s, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Beer liquid (faceted two-tone low-poly shading)
-    if (fillRatio > 0.03) {
-      const lh = gh * 0.82 * fillRatio;
-      const ltw = bw + (tw - bw) * (lh / gh);
-
-      ctx.fillStyle = this.theme.beerColor;
-      ctx.beginPath();
-      ctx.moveTo(-bw * 0.45, -2 * s);
-      ctx.lineTo(0, -2 * s);
-      ctx.lineTo(0, -2 * s - lh);
-      ctx.lineTo(-ltw * 0.45, -2 * s - lh);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.fillStyle = this.theme.beerDeep;
-      ctx.beginPath();
-      ctx.moveTo(0, -2 * s);
-      ctx.lineTo(bw * 0.45, -2 * s);
-      ctx.lineTo(ltw * 0.45, -2 * s - lh);
-      ctx.lineTo(0, -2 * s - lh);
-      ctx.closePath();
-      ctx.fill();
-
-      // Chunky low-poly foam head
-      const fy = -2 * s - lh;
-      ctx.fillStyle = '#f8f0df';
-      ctx.beginPath();
-      ctx.ellipse(0, fy, ltw * 0.47, 4 * s, 0, 0, Math.PI * 2);
-      ctx.fill();
-      if (fillRatio > 0.3) {
-        ctx.fillRect(-ltw * 0.45, fy - 4.5 * s, ltw * 0.9, 4.5 * s);
+        // Grounded warm pub contact shadow on the wooden bar ledge
+        ctx.save();
+        ctx.fillStyle = 'rgba(10, 5, 2, 0.48)';
         ctx.beginPath();
-        ctx.ellipse(0, fy - 4.5 * s, ltw * 0.45, 3.5 * s, 0, 0, Math.PI * 2);
+        ctx.ellipse(px - 2 * scale, py + 1.5 * scale, drawW * 0.46, 4.4 * scale, 0, 0, Math.PI * 2);
         ctx.fill();
+
+        // Draw chunky faceted low-poly 3D pint glass resting cleanly on the ledge
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.32)';
+        ctx.shadowBlur = 6 * scale;
+        ctx.shadowOffsetY = 2 * scale;
+        ctx.drawImage(sprite, px - drawW * 0.5, py - drawH + 3 * scale, drawW, drawH);
+        ctx.restore();
       }
-    } else {
-      // Empty finished glass foam lacing
-      ctx.strokeStyle = 'rgba(248, 240, 223, 0.3)';
-      ctx.lineWidth = 1.4 * s;
-      ctx.beginPath();
-      ctx.ellipse(0, -gh * 0.44, tw * 0.36, 2.8 * s, 0, 0, Math.PI * 2);
-      ctx.stroke();
     }
-
-    // Faceted glass outline + specular ridge
-    ctx.strokeStyle = 'rgba(245, 240, 232, 0.48)';
-    ctx.lineWidth = 1.4 * s;
-    ctx.beginPath();
-    ctx.moveTo(-tw * 0.5, -gh);
-    ctx.lineTo(-bw * 0.5, 0);
-    ctx.lineTo(bw * 0.5, 0);
-    ctx.lineTo(tw * 0.5, -gh);
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.ellipse(0, -gh, tw * 0.5, 3.2 * s, 0, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(255, 250, 240, 0.56)';
-    ctx.stroke();
-
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
-    ctx.lineWidth = 1.8 * s;
-    ctx.beginPath();
-    ctx.moveTo(-tw * 0.25, -gh * 0.88);
-    ctx.lineTo(-bw * 0.22, -gh * 0.12);
-    ctx.stroke();
-
     ctx.restore();
   }
 
@@ -1688,11 +1779,8 @@ export class DartboardRenderer {
     ctx.restore();
   }
 
-  _drawFlyingDart(ctx, f, t, easeZ = 1) {
+  _computeFlyingDartPos(f, u, easeZ = 1) {
     const targetPt = this.boardToScreen(f.targetNx, f.targetNy);
-
-    // Launch origin smoothly blends between the monkey's throwing hand (wide view)
-    // and just below-left of the thrower's eye line (Squint zoom view)
     const wideStartX = this.width * 0.43;
     const wideStartY = this.height * 0.66;
     const zoomStartX = Math.min(targetPt.x - 28, this.width * 0.36);
@@ -1700,21 +1788,21 @@ export class DartboardRenderer {
     const zBlend = Math.max(easeZ, f.launchZoom || 0);
     const startX = wideStartX + (zoomStartX - wideStartX) * zBlend;
     const startY = wideStartY + (zoomStartY - wideStartY) * zBlend;
-
-    // 3D depth progress (fast out of the hand, slight air drag near board)
     const arcHeight = Math.min(this.width, this.height) * (0.12 + 0.045 * zBlend);
-    const posAt = u => {
-      const z = 1 - Math.pow(1 - u, 1.48);
-      return {
-        z,
-        x: startX + (targetPt.x - startX) * z,
-        y: startY + (targetPt.y - startY) * z - Math.sin(u * Math.PI) * arcHeight,
-      };
+    const z = 1 - Math.pow(1 - u, 1.48);
+    return {
+      z,
+      x: startX + (targetPt.x - startX) * z,
+      y: startY + (targetPt.y - startY) * z - Math.sin(u * Math.PI) * arcHeight,
+      targetPt,
     };
+  }
 
-    const cur = posAt(t);
-    const prev = posAt(Math.max(0, t - 0.04));
-    const tailPrev = posAt(Math.max(0, t - 0.14));
+  _drawFlyingDart(ctx, f, t, easeZ = 1) {
+    const cur = this._computeFlyingDartPos(f, t, easeZ);
+    const prev = this._computeFlyingDartPos(f, Math.max(0, t - 0.04), easeZ);
+    const tailPrev = this._computeFlyingDartPos(f, Math.max(0, t - 0.14), easeZ);
+    const targetPt = cur.targetPt;
 
     // Exact tangent angle for the tail (dart tip at 0,0; flights extend along +X)
     const vx = cur.x - prev.x;
