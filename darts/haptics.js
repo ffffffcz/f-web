@@ -107,6 +107,14 @@ class HapticsEngine {
   drink() {
     this._pulse([10, 210, 12, 220, 14], true);
   }
+
+  shotSlam() {
+    this._pulse([10, 140, 48, 45, 22], true);
+  }
+
+  bullseye() {
+    this._pulse([18, 35, 24, 35, 42], false);
+  }
 }
 
 export const haptics = new HapticsEngine();

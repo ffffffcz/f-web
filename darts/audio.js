@@ -10,8 +10,10 @@ class SoundEngine {
     // Ambient pub soundscape state
     this.ambienceStarted = false;
     this.crowdLevel = 0.18; // 0..1 scales from Quiet Bar -> Packed Last Call
+    this.drunkLevel = 0.0; // 0..1 makes the pub room acoustics warmer & slightly woozier
     this.ambienceMaster = null;
     this.pubRoomBus = null;
+    this.roomToneFilter = null;
     this.chatterTimer = null;
     this.foleyTimer = null;
     this.jukeboxTimer = null;
@@ -35,6 +37,15 @@ class SoundEngine {
     this.crowdLevel = Math.max(0.1, Math.min(1, level));
     if (this.ambienceMaster && this.ctx && this.enabled) {
       this.ambienceMaster.gain.setTargetAtTime(this._crowdGain(), this.ctx.currentTime, 0.45);
+    }
+  }
+
+  setDrunkLevel(level) {
+    this.drunkLevel = Math.max(0, Math.min(1, level));
+    if (this.roomToneFilter && this.ctx) {
+      // Slightly warmer, swimmy low-pass acoustic muffle as the monkey gets plastered
+      const cutoff = 1120 - this.drunkLevel * 440;
+      this.roomToneFilter.frequency.setTargetAtTime(cutoff, this.ctx.currentTime, 0.5);
     }
   }
 
@@ -85,8 +96,9 @@ class SoundEngine {
 
     const roomTone = ctx.createBiquadFilter();
     roomTone.type = 'lowpass';
-    roomTone.frequency.value = 1050;
+    roomTone.frequency.value = 1120 - this.drunkLevel * 440;
     roomTone.Q.value = 0.65;
+    this.roomToneFilter = roomTone;
 
     const delayL = ctx.createDelay(0.2);
     delayL.delayTime.value = 0.043;
@@ -458,6 +470,145 @@ class SoundEngine {
     }
 
     this._playTone(ctx, 145, now + 1.08, 0.09, 0.09, 'triangle');
+  }
+
+  /**
+   * Round III SHOTS!! sound: sharp shot glass clink -> fast single throw-back gulp ->
+   * heavy wooden bar slam + pub crowd cheer!
+   */
+  playShotSlam() {
+    const ctx = this._ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // 1. Sharp shot-glass cheers clink
+    this._playTone(ctx, 2680, now + 0.02, 0.12, 0.055, 'sine');
+    this._playTone(ctx, 4020, now + 0.025, 0.08, 0.032, 'sine');
+
+    // 2. Fast head-back shot gulp
+    const gOsc = ctx.createOscillator();
+    const gGain = ctx.createGain();
+    gOsc.type = 'sine';
+    gOsc.frequency.setValueAtTime(195, now + 0.14);
+    gOsc.frequency.exponentialRampToValueAtTime(420, now + 0.24);
+    gOsc.frequency.exponentialRampToValueAtTime(155, now + 0.34);
+    gGain.gain.setValueAtTime(0.001, now + 0.14);
+    gGain.gain.linearRampToValueAtTime(0.13, now + 0.19);
+    gGain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+    gOsc.connect(gGain);
+    gGain.connect(ctx.destination);
+    gOsc.start(now + 0.14);
+    gOsc.stop(now + 0.37);
+
+    // 3. Heavy wooden shot-glass SLAM on the bar counter!
+    const slamT = now + 0.44;
+    const sOsc = ctx.createOscillator();
+    const sGain = ctx.createGain();
+    sOsc.type = 'triangle';
+    sOsc.frequency.setValueAtTime(165, slamT);
+    sOsc.frequency.exponentialRampToValueAtTime(44, slamT + 0.12);
+    sGain.gain.setValueAtTime(0.32, slamT);
+    sGain.gain.exponentialRampToValueAtTime(0.001, slamT + 0.14);
+    sOsc.connect(sGain);
+    sGain.connect(ctx.destination);
+    sOsc.start(slamT);
+    sOsc.stop(slamT + 0.15);
+    // Crisp glass-rim rattle on slam
+    this._playTone(ctx, 2150, slamT, 0.06, 0.045, 'sine');
+
+    // 4. Pub crowd "EYYY / WOOO!" cheer swell
+    [220, 293.66, 369.99].forEach((f, idx) => {
+      const t = slamT + 0.06 + idx * 0.025;
+      const osc = ctx.createOscillator();
+      const bp = ctx.createBiquadFilter();
+      const g = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f * 0.9, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.18, t + 0.22);
+      bp.type = 'bandpass';
+      bp.frequency.value = 780 + idx * 140;
+      bp.Q.value = 3.2;
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.04, t + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.42);
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.44);
+    });
+  }
+
+  /**
+   * Celebratory monkey pant-hoot / howl for hitting a Bullseye!
+   * - Outer Bull (25): excited double hoot ("ooh-AAH!")
+   * - Inner Double Bull (50): full ecstatic monkey howl ("ooh-ooh-AAH-AAH-WOOOHOOO!!")
+   */
+  playMonkeyHowl(isDoubleBull = true) {
+    const ctx = this._ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const emitHoot = (start, dur, fStart, fPeak, fEnd, formantF, peakGain, vibRate = 24, vibDepth = 26) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(fStart, start);
+      osc.frequency.exponentialRampToValueAtTime(fPeak, start + dur * 0.45);
+      osc.frequency.exponentialRampToValueAtTime(fEnd, start + dur);
+
+      // Lively primate vocal flutter vibrato
+      const vib = ctx.createOscillator();
+      vib.frequency.value = vibRate;
+      const vibGain = ctx.createGain();
+      vibGain.gain.value = vibDepth;
+      vib.connect(vibGain);
+      vibGain.connect(osc.frequency);
+
+      // Vocal tract formant resonator (sweeps from "ooh" -> "aah")
+      const f1 = ctx.createBiquadFilter();
+      f1.type = 'bandpass';
+      f1.frequency.setValueAtTime(formantF * 0.78, start);
+      f1.frequency.exponentialRampToValueAtTime(formantF * 1.25, start + dur * 0.45);
+      f1.frequency.exponentialRampToValueAtTime(formantF * 0.9, start + dur);
+      f1.Q.value = 3.4;
+
+      const f2 = ctx.createBiquadFilter();
+      f2.type = 'bandpass';
+      f2.frequency.value = formantF * 2.05;
+      f2.Q.value = 4.5;
+      const f2Gain = ctx.createGain();
+      f2Gain.gain.value = 0.4;
+
+      const env = ctx.createGain();
+      env.gain.setValueAtTime(0.001, start);
+      env.gain.linearRampToValueAtTime(peakGain, start + Math.min(0.04, dur * 0.22));
+      env.gain.setValueAtTime(peakGain * 0.9, start + dur * 0.65);
+      env.gain.exponentialRampToValueAtTime(0.001, start + dur);
+
+      osc.connect(f1);
+      osc.connect(f2);
+      f1.connect(env);
+      f2.connect(f2Gain);
+      f2Gain.connect(env);
+      env.connect(ctx.destination);
+
+      osc.start(start);
+      vib.start(start);
+      osc.stop(start + dur + 0.03);
+      vib.stop(start + dur + 0.03);
+    };
+
+    if (isDoubleBull) {
+      // Full ecstatic "ooh-ooh-AAH-AAH-HOOOOOO!!" chimp victory howl!
+      emitHoot(now + 0.02, 0.11, 340, 560, 440, 620, 0.14, 22, 18);
+      emitHoot(now + 0.14, 0.12, 410, 690, 520, 780, 0.16, 25, 24);
+      emitHoot(now + 0.27, 0.15, 520, 880, 640, 1020, 0.18, 28, 32);
+      emitHoot(now + 0.44, 0.36, 620, 1120, 720, 1180, 0.19, 26, 42);
+    } else {
+      // Quick joyful outer-bull "ooh-AAH!" double hoot
+      emitHoot(now + 0.02, 0.11, 350, 590, 460, 680, 0.13, 22, 18);
+      emitHoot(now + 0.15, 0.18, 490, 860, 590, 980, 0.16, 26, 30);
+    }
   }
 
   playHiccup() {

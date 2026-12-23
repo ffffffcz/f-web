@@ -243,6 +243,10 @@ export class DartboardRenderer {
       full: loadImg('/darts/assets/pint_full.webp'),
       empty: loadImg('/darts/assets/pint_empty.webp'),
     };
+    this.shotImgs = {
+      full: loadImg('/darts/assets/shot_full.webp'),
+      empty: loadImg('/darts/assets/shot_empty.webp'),
+    };
     this.patronImgs = PATRON_SPRITES.map(p => {
       const entry = { ...p, img: null, tinted: null, alphaMask: null, maskW: 0, maskH: 0 };
       entry.img = loadImg(p.src, loaded => {
@@ -274,6 +278,7 @@ export class DartboardRenderer {
     this.camDriftY = 0;
     this.hiccupOffset = 0;
     this.drunkSpike = 0;
+    this.shotFlash = 0;
     this.shakeAmp = 0;
     this.lampFlicker = 0;
 
@@ -300,7 +305,7 @@ export class DartboardRenderer {
     this.pinnedProps = [];
     this.coasters = [];
 
-    // Crossing Animal Patrons (emerging from behind left oak pillar -> exiting past right alcove wall)
+    // Crossing Animal Patrons (strolling edge-to-edge across the open pub floor)
     this.patronSystem = {
       enabled: false,
       speed: 0.38,
@@ -313,7 +318,10 @@ export class DartboardRenderer {
     this.monkeyAnim = {
       throwUntil: 0,
       throwStart: 0,
+      howlUntil: 0,
+      howlStart: 0,
       drinking: false,
+      drinkIsShot: false,
       drinkStart: 0,
       drinkDuration: 1050,
       drinkTargetBeers: 1,
@@ -403,13 +411,21 @@ export class DartboardRenderer {
   }
 
   triggerHiccup() {
-    this.hiccupOffset = 1.0;
+    this.hiccupOffset = 1.15;
+    this.drunkSpike = Math.max(this.drunkSpike, 0.38);
   }
 
-  triggerDrunkSpike() {
-    this.drunkSpike = 1.0;
-    this.hiccupOffset = 1.0;
-    this.shakeAmp = 8;
+  triggerDrunkSpike(intensity = 1.0) {
+    this.drunkSpike = Math.max(this.drunkSpike, intensity);
+    this.hiccupOffset = Math.max(this.hiccupOffset, 1.0);
+    this.shakeAmp = Math.max(this.shakeAmp, 8.5 * intensity);
+    this.shotFlash = Math.max(this.shotFlash, Math.min(1, 0.65 * intensity));
+  }
+
+  triggerBullseyeHowl() {
+    const now = performance.now();
+    this.monkeyAnim.howlStart = now;
+    this.monkeyAnim.howlUntil = now + 850;
   }
 
   triggerImpactShake(amp = 4.5, flicker = false) {
@@ -426,13 +442,20 @@ export class DartboardRenderer {
     if (holdMs > 0) this.holdZoomUntil = performance.now() + holdMs;
   }
 
-  triggerDrinkAnimation(newBeerCount, onDone) {
+  triggerDrinkAnimation(newBeerCount, onDone, isShot = false) {
     this.targetZoom = 0;
     this.holdZoomUntil = 0;
     this.monkeyAnim.drinking = true;
+    this.monkeyAnim.drinkIsShot = Boolean(isShot);
     this.monkeyAnim.drinkStart = performance.now();
+    this.monkeyAnim.drinkDuration = isShot ? 880 : 1050;
     this.monkeyAnim.drinkTargetBeers = Math.max(1, Math.min(5, newBeerCount));
     this.monkeyAnim.drinkOnDone = onDone;
+    if (isShot) {
+      this.shotFlash = 0.85;
+      this.drunkSpike = 1.25;
+      this.shakeAmp = 7.5;
+    }
   }
 
   skipDrinkAnimation() {
@@ -951,10 +974,12 @@ export class DartboardRenderer {
     this._updatePatrons(now, dtSec);
 
     // Decay transient FX
-    this.hiccupOffset *= Math.pow(0.06, dtSec);
+    this.hiccupOffset *= Math.pow(0.05, dtSec);
     if (this.hiccupOffset < 0.004) this.hiccupOffset = 0;
-    this.drunkSpike *= Math.pow(0.28, dtSec);
+    this.drunkSpike *= Math.pow(0.32, dtSec);
     if (this.drunkSpike < 0.005) this.drunkSpike = 0;
+    this.shotFlash *= Math.pow(0.12, dtSec);
+    if (this.shotFlash < 0.005) this.shotFlash = 0;
     this.shakeAmp *= Math.pow(0.002, dtSec);
     if (this.shakeAmp < 0.1) this.shakeAmp = 0;
     this.lampFlicker *= Math.pow(0.08, dtSec);
@@ -1000,26 +1025,30 @@ export class DartboardRenderer {
     const rawZoomFade = Math.max(0, Math.min(1, (easeZ - 0.22) / 0.56));
     const zoomWallAlpha = rawZoomFade * rawZoomFade * (3 - 2 * rawZoomFade);
 
-    // Drunk camera sway/roll + impact micro-shake
+    // Progressive drunk camera roll, figure-8 drift, and breathing room-swim!
     const shakeX = this.shakeAmp > 0 ? (Math.random() - 0.5) * this.shakeAmp * 2 : 0;
     const shakeY = this.shakeAmp > 0 ? (Math.random() - 0.5) * this.shakeAmp * 2 : 0;
-    const drunkMult = 1 + this.drunkSpike * 0.9;
+    const drunkMult = 1 + this.drunkSpike * 0.85;
     this.camRoll =
-      (Math.sin(sec * 0.85) * lvl.cameraRoll + Math.cos(sec * 0.47) * (lvl.cameraRoll * 0.45)) * drunkMult;
-    this.camDriftX = Math.sin(sec * 0.72) * lvl.cameraDrift * drunkMult + shakeX;
-    this.camDriftY = Math.cos(sec * 0.94) * (lvl.cameraDrift * 0.65) * drunkMult + shakeY;
+      (Math.sin(sec * 0.95) * lvl.cameraRoll + Math.cos(sec * 0.53) * (lvl.cameraRoll * 0.52)) * drunkMult;
+    this.camDriftX =
+      (Math.sin(sec * 0.82) * lvl.cameraDrift + Math.cos(sec * 1.41) * lvl.cameraDrift * 0.28) * drunkMult + shakeX;
+    this.camDriftY =
+      (Math.cos(sec * 1.05) * (lvl.cameraDrift * 0.72) + Math.sin(sec * 0.58) * lvl.cameraDrift * 0.24) * drunkMult +
+      shakeY;
 
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
     ctx.fillStyle = '#090706';
     ctx.fillRect(0, 0, this.width, this.height);
 
-    // Apply drunk camera transform around viewport center
-    const overscan = 1 + Math.abs(this.camRoll) * 0.88 + lvl.cameraDrift * 0.0028;
+    // Apply drunk camera transform around viewport center (with breathing room-swim zoom pulse!)
+    const swimScale = 1 + Math.sin(sec * 1.32) * (lvl.roomSwim || 0) * drunkMult;
+    const overscan = (1 + Math.abs(this.camRoll) * 1.05 + lvl.cameraDrift * 0.0038) * Math.max(1, swimScale);
     ctx.save();
     ctx.translate(
       this.width * 0.5 + this.camDriftX,
-      this.height * 0.5 + this.camDriftY - this.hiccupOffset * 7
+      this.height * 0.5 + this.camDriftY - this.hiccupOffset * 11
     );
     ctx.rotate(this.camRoll);
     ctx.scale(overscan, overscan);
@@ -1079,12 +1108,14 @@ export class DartboardRenderer {
       drawBoardSize
     );
 
-    const dv = Math.min(0.6, lvl.doubleVision + this.drunkSpike * 0.35);
+    // Stronger swimming twin double-vision ghost dartboards (really felt from SHOTS! -> Plastered!)
+    const dv = Math.min(0.85, lvl.doubleVision + this.drunkSpike * 0.32 + this.hiccupOffset * 0.22);
     if (dv > 0.02) {
-      const shiftX = Math.sin(sec * 1.55) * (5 + dv * 17) * (0.45 + easeZ * 0.65);
-      const shiftY = Math.cos(sec * 1.2) * (2.5 + dv * 8) * (0.45 + easeZ * 0.65);
+      const orbitPulse = 0.65 + 0.35 * Math.sin(sec * 0.9);
+      const shiftX = Math.sin(sec * 1.65) * (6 + dv * 26) * (0.45 + easeZ * 0.7) * orbitPulse;
+      const shiftY = Math.cos(sec * 1.25) * (3 + dv * 13) * (0.45 + easeZ * 0.7) * orbitPulse;
       ctx.save();
-      ctx.globalAlpha = dv * 0.45;
+      ctx.globalAlpha = Math.min(0.46, dv * 0.52);
       ctx.drawImage(
         this.boardCache,
         curBoardX - drawBoardSize * 0.5 + shiftX,
@@ -1092,11 +1123,11 @@ export class DartboardRenderer {
         drawBoardSize,
         drawBoardSize
       );
-      ctx.globalAlpha = dv * 0.22;
+      ctx.globalAlpha = Math.min(0.32, dv * 0.32);
       ctx.drawImage(
         this.boardCache,
-        curBoardX - drawBoardSize * 0.5 - shiftX * 0.65,
-        curBoardY - drawBoardSize * 0.5 - shiftY * 0.65,
+        curBoardX - drawBoardSize * 0.5 - shiftX * 0.8,
+        curBoardY - drawBoardSize * 0.5 - shiftY * 0.75,
         drawBoardSize,
         drawBoardSize
       );
@@ -1201,18 +1232,35 @@ export class DartboardRenderer {
       ctx.fillRect(0, 0, this.width, this.height);
     }
 
-    if (dv > 0.15) {
+    if (dv > 0.08) {
       const haze = ctx.createRadialGradient(
         this.width * 0.5,
         this.height * 0.48,
-        this.width * 0.25,
+        this.width * (0.28 - dv * 0.1),
         this.width * 0.5,
         this.height * 0.5,
-        Math.max(this.width, this.height) * 0.7
+        Math.max(this.width, this.height) * 0.68
       );
       haze.addColorStop(0, 'rgba(220, 145, 45, 0)');
-      haze.addColorStop(1, `rgba(175, 92, 22, ${dv * 0.28})`);
+      haze.addColorStop(0.7, `rgba(180, 96, 22, ${dv * 0.18})`);
+      haze.addColorStop(1, `rgba(128, 42, 12, ${Math.min(0.55, dv * 0.44)})`);
       ctx.fillStyle = haze;
+      ctx.fillRect(0, 0, this.width, this.height);
+    }
+
+    // Golden-amber buzz kick flash right when slamming Round III SHOTS! or spilling a drink
+    if (this.shotFlash > 0.02) {
+      const sGlow = ctx.createRadialGradient(
+        this.width * 0.5,
+        this.height * 0.5,
+        this.width * 0.08,
+        this.width * 0.5,
+        this.height * 0.5,
+        Math.max(this.width, this.height) * 0.72
+      );
+      sGlow.addColorStop(0, `rgba(255, 212, 112, ${this.shotFlash * 0.22})`);
+      sGlow.addColorStop(1, `rgba(210, 108, 22, ${this.shotFlash * 0.46})`);
+      ctx.fillStyle = sGlow;
       ctx.fillRect(0, 0, this.width, this.height);
     }
 
@@ -1286,14 +1334,15 @@ export class DartboardRenderer {
   }
 
   /**
-   * Draw the foreground low-poly monkey with genuine fluid motion right inside the bar:
-   * - Continuous breathing + escalating drunk sway
-   * - Coils smoothly on Squint, whips forward into throw pose on Snap!
-   * - Smoothly leans in & gulps a frosty pint with rising bubbles between rounds!
+   * Draw the foreground low-poly monkey with escalating drunk physicality right inside the bar:
+   * - Escalating drunken lean, woozy sway, hiccup jumps, and orbiting dizzy stars at Rounds IV-V
+   * - Snappy coil on Squint, forward lunge on Snap, ecstatic howl bounce on Bullseye
+   * - Smooth pint chug OR punchy head-back Round III shot slam!
    */
   _drawAnimatedMonkey(ctx, bgX, bgY, bgW, bgH, now, sec, easeZ, drinkT) {
     const lvl = this.beerLevel;
     const isThrowing = now < this.monkeyAnim.throwUntil;
+    const isHowling = now < this.monkeyAnim.howlUntil;
     const isDrinking = drinkT > 0;
 
     // Anchor monkey cleanly flush to the lower-left foreground wooden bar edge
@@ -1301,45 +1350,67 @@ export class DartboardRenderer {
     const anchorX = this.width * 0.28;
     const anchorY = this.height - baseSize * 0.36;
 
-    // Continuous organic breathing + progressive drunk swaying!
-    const breathScaleY = 1 + Math.sin(sec * 2.15) * 0.012;
-    const drunkSwayX = Math.sin(sec * 1.35) * (2 + lvl.beers * 2.4);
-    const drunkRot = Math.sin(sec * 1.15) * (0.012 + (lvl.beers - 1) * 0.018);
+    // Escalating organic breathing + noticeably heavier drunk leaning & swaying!
+    const drunkTier = Math.max(0, lvl.beers - 1); // 0..4
+    const breathScaleY = 1 + Math.sin(sec * 2.15) * (0.012 + drunkTier * 0.005);
+    const drunkSwayX =
+      Math.sin(sec * (1.25 + drunkTier * 0.14)) * (2.5 + drunkTier * 5.2) +
+      Math.cos(sec * 0.72) * drunkTier * 2.4;
+    const drunkSwayY = Math.abs(Math.sin(sec * 1.1)) * drunkTier * 2.2;
+    const drunkRot =
+      Math.sin(sec * (1.08 + drunkTier * 0.12)) * (0.012 + drunkTier * 0.036) +
+      Math.cos(sec * 0.65) * (drunkTier * 0.014);
 
     let img = this.monkeyImgs.aim;
     let dx = drunkSwayX;
-    let dy = -this.hiccupOffset * 7;
-    let rot = drunkRot;
+    let dy = drunkSwayY - this.hiccupOffset * 13;
+    let rot = drunkRot + this.hiccupOffset * 0.07;
     let sx = 1;
     let sy = breathScaleY;
     let alpha = Math.max(0, 1 - easeZ * 1.15);
 
     if (isDrinking) {
-      // Multi-phase fluid beer chug RIGHT inside the bar room!
-      // 0..0.18: lean slightly forward-right to lift pint
-      // 0.18..0.84: gulping pose with 3 joyful head-back gulp bounces + rising beer bubbles!
-      // 0.84..1.0: settle back down with a happy little hiccup
+      const isShot = this.monkeyAnim.drinkIsShot;
       const lift =
-        drinkT < 0.18
-          ? drinkT / 0.18
-          : drinkT < 0.84
+        drinkT < 0.16
+          ? drinkT / 0.16
+          : drinkT < 0.82
             ? 1
-            : Math.max(0, 1 - (drinkT - 0.84) / 0.16);
+            : Math.max(0, 1 - (drinkT - 0.82) / 0.18);
       const easeLift = lift * lift * (3 - 2 * lift);
 
-      if (drinkT >= 0.14 && drinkT <= 0.88) {
+      if (drinkT >= 0.12 && drinkT <= 0.86) {
         img = this.monkeyImgs.drink;
       }
-      const gulpBounce = drinkT > 0.22 && drinkT < 0.8 ? Math.sin((drinkT - 0.22) * Math.PI * 6) : 0;
-      dx += easeLift * bgW * 0.12;
-      dy += -easeLift * bgH * 0.035 + gulpBounce * 4.5;
-      rot += -easeLift * 0.06 + gulpBounce * 0.045;
-      sx = 1 + easeLift * 0.14;
-      sy = 1 + easeLift * 0.14 - gulpBounce * 0.025;
+      if (isShot) {
+        // Punchy head-back shot slam!
+        const slamKick = drinkT > 0.55 && drinkT < 0.78 ? Math.sin(((drinkT - 0.55) / 0.23) * Math.PI) : 0;
+        dx += easeLift * bgW * 0.14;
+        dy += -easeLift * bgH * 0.055 + slamKick * 12;
+        rot += -easeLift * 0.15 + slamKick * 0.12;
+        sx = 1 + easeLift * 0.17;
+        sy = 1 + easeLift * 0.17 - slamKick * 0.06;
+      } else {
+        const gulpBounce = drinkT > 0.2 && drinkT < 0.8 ? Math.sin((drinkT - 0.2) * Math.PI * 6) : 0;
+        dx += easeLift * bgW * 0.12;
+        dy += -easeLift * bgH * 0.035 + gulpBounce * 5;
+        rot += -easeLift * 0.07 + gulpBounce * 0.05;
+        sx = 1 + easeLift * 0.14;
+        sy = 1 + easeLift * 0.14 - gulpBounce * 0.025;
+      }
       alpha = 1;
+    } else if (isHowling) {
+      // Ecstatic bullseye howl bounce!
+      img = this.monkeyImgs.throw;
+      const ht = Math.min(1, (now - this.monkeyAnim.howlStart) / 850);
+      const cheerHop = Math.abs(Math.sin(ht * Math.PI * 3)) * 14 * (1 - ht * 0.4);
+      dy -= cheerHop;
+      rot += Math.sin(ht * Math.PI * 6) * 0.08 * (1 - ht * 0.4);
+      sx = 1 + (1 - ht) * 0.04;
+      sy = 1 + (1 - ht) * 0.05;
     } else if (isThrowing) {
       img = this.monkeyImgs.throw;
-      const tt = Math.min(1, (now - this.monkeyAnim.throwStart) / 420);
+      const tt = Math.min(1, (now - this.monkeyAnim.throwStart) / 380);
       const lunge = Math.sin(Math.min(1, tt * 1.8) * Math.PI);
       dx += lunge * 14;
       dy -= lunge * 8;
@@ -1367,34 +1438,66 @@ export class DartboardRenderer {
     ctx.drawImage(img, -baseSize * 0.48, -baseSize * 0.62, baseSize, baseSize);
     ctx.shadowBlur = 0;
 
-    // Live fizzy foam bubbles rising while monkey chugs!
-    if (isDrinking && drinkT > 0.2 && drinkT < 0.84) {
-      for (let i = 0; i < 8; i++) {
-        const bp = ((drinkT * 2.4 + i * 0.17) % 1);
-        const bx = baseSize * 0.16 + Math.sin(sec * 7 + i * 2) * 14;
-        const by = -baseSize * 0.18 - bp * baseSize * 0.28;
-        ctx.globalAlpha = Math.sin(bp * Math.PI) * 0.72;
-        ctx.strokeStyle = '#fff2d2';
-        ctx.lineWidth = 1.5;
+    // Live fizzy foam bubbles / golden shot sparks rising while monkey drinks!
+    if (isDrinking && drinkT > 0.18 && drinkT < 0.84) {
+      const sparkCount = this.monkeyAnim.drinkIsShot ? 12 : 8;
+      for (let i = 0; i < sparkCount; i++) {
+        const bp = (drinkT * 2.5 + i * 0.14) % 1;
+        const bx = baseSize * 0.16 + Math.sin(sec * 8 + i * 2) * 18;
+        const by = -baseSize * 0.18 - bp * baseSize * 0.32;
+        ctx.globalAlpha = Math.sin(bp * Math.PI) * 0.82;
+        ctx.strokeStyle = this.monkeyAnim.drinkIsShot ? '#ffd46b' : '#fff2d2';
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.arc(bx, by, 2.2 + (i % 3) * 1.4, 0, Math.PI * 2);
+        ctx.arc(bx, by, 2.2 + (i % 3) * 1.5, 0, Math.PI * 2);
         ctx.stroke();
       }
     }
 
-    // Subtle floating dizzy bubbles above monkey's head at Pint 4–5!
-    if (!isDrinking && lvl.beers >= 4) {
-      const count = lvl.beers === 5 ? 3 : 2;
-      for (let i = 0; i < count; i++) {
-        const p = (sec * 0.52 + i * 0.36) % 1;
-        const bx = -baseSize * 0.06 + Math.sin(sec * 2.5 + i * 2.1) * 16;
-        const by = -baseSize * 0.58 - p * 30;
-        ctx.globalAlpha = alpha * Math.sin(p * Math.PI) * 0.58;
-        ctx.strokeStyle = '#f6e8cb';
-        ctx.lineWidth = 1.3;
+    // Floating dizzy bubbles starting at Round III (SHOTS!) + orbiting golden dizzy stars at Rounds IV-V!
+    if (!isDrinking && lvl.beers >= 3) {
+      const bubbleCount = lvl.beers >= 5 ? 5 : lvl.beers === 4 ? 4 : 2;
+      for (let i = 0; i < bubbleCount; i++) {
+        const p = (sec * 0.58 + i * (1 / bubbleCount)) % 1;
+        const bx = -baseSize * 0.04 + Math.sin(sec * 2.8 + i * 2.1) * (14 + drunkTier * 4);
+        const by = -baseSize * 0.54 - p * 36;
+        ctx.globalAlpha = alpha * Math.sin(p * Math.PI) * 0.65;
+        ctx.strokeStyle = '#f8e6bd';
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.arc(bx, by, 3 + i * 1.3, 0, Math.PI * 2);
+        ctx.arc(bx, by, 2.8 + (i % 3) * 1.5, 0, Math.PI * 2);
         ctx.stroke();
+      }
+
+      if (lvl.beers >= 4) {
+        const starCount = lvl.beers === 5 ? 4 : 3;
+        const orbitRx = baseSize * (lvl.beers === 5 ? 0.24 : 0.19);
+        const orbitRy = baseSize * 0.055;
+        const orbitCy = -baseSize * 0.56;
+        for (let i = 0; i < starCount; i++) {
+          const a = sec * (lvl.beers === 5 ? 3.4 : 2.5) + (i / starCount) * Math.PI * 2;
+          const stx = -baseSize * 0.05 + Math.cos(a) * orbitRx;
+          const sty = orbitCy + Math.sin(a) * orbitRy;
+          const depthScale = 0.72 + 0.35 * (Math.sin(a) * 0.5 + 0.5);
+          const sr = (lvl.beers === 5 ? 5.6 : 4.6) * depthScale;
+          ctx.save();
+          ctx.globalAlpha = alpha * (0.45 + 0.5 * (Math.sin(a) * 0.5 + 0.5));
+          ctx.translate(stx, sty);
+          ctx.rotate(sec * 2.6 + i);
+          ctx.fillStyle = i % 2 === 0 ? '#ffe184' : '#fff4cf';
+          ctx.beginPath();
+          for (let k = 0; k < 8; k++) {
+            const ka = (k * Math.PI) / 4;
+            const kr = k % 2 === 0 ? sr : sr * 0.38;
+            const px = Math.cos(ka) * kr;
+            const py = Math.sin(ka) * kr;
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
       }
     }
 
@@ -1402,7 +1505,8 @@ export class DartboardRenderer {
   }
 
   /**
-   * Draw 1..5 stylized low-poly 3D pub pint glasses stacking up on the foreground wooden ledge!
+   * Draw the monkey's growing night tab on the foreground wooden ledge:
+   * Pint 1 -> Pint 2 -> Round III SHOT GLASS -> Pint 3 -> Pint 4!
    */
   _drawForegroundPints(ctx, bgX, bgY, bgW, bgH, alpha, drinkT) {
     if (alpha <= 0.02) return;
@@ -1417,27 +1521,35 @@ export class DartboardRenderer {
     ctx.globalAlpha = alpha;
     for (let i = 0; i < total; i++) {
       const isNewest = i === total - 1;
-      // Hide newest pint from bar ledge while monkey has it lifted to its mouth!
-      if (isNewest && drinkT > 0.14 && drinkT < 0.88) continue;
+      // Hide newest glass from bar ledge while monkey has it lifted to its mouth!
+      if (isNewest && drinkT > 0.12 && drinkT < 0.86) continue;
 
+      const isShotSlot = i === 2; // Round III = Shots Round!
       const px = rightX - (total - 1 - i) * spacing;
       const py = baseY - (total - 1 - i) * (5 * scale);
-      const sprite = isNewest ? this.pintImgs.full : this.pintImgs.empty;
+      const sprite = isShotSlot
+        ? isNewest
+          ? this.shotImgs.full
+          : this.shotImgs.empty
+        : isNewest
+          ? this.pintImgs.full
+          : this.pintImgs.empty;
 
       if (sprite && sprite._ready) {
         const aspect = sprite.naturalWidth / sprite.naturalHeight;
-        const drawH = isNewest ? pintH * 1.05 : pintH * 0.98;
+        const baseH = isShotSlot ? pintH * 0.56 : pintH;
+        const drawH = isNewest ? baseH * 1.06 : baseH * 0.98;
         const drawW = drawH * aspect;
 
         // Grounded warm pub contact shadow on the wooden bar ledge
         ctx.save();
         ctx.fillStyle = 'rgba(10, 5, 2, 0.48)';
         ctx.beginPath();
-        ctx.ellipse(px - 2 * scale, py + 1.5 * scale, drawW * 0.46, 4.4 * scale, 0, 0, Math.PI * 2);
+        ctx.ellipse(px - 2 * scale, py + 1.5 * scale, drawW * 0.46, 4.2 * scale, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        // Draw chunky faceted low-poly 3D pint glass resting cleanly on the ledge
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.32)';
+        // Draw chunky faceted low-poly 3D pint or shot glass resting cleanly on the ledge
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.34)';
         ctx.shadowBlur = 6 * scale;
         ctx.shadowOffsetY = 2 * scale;
         ctx.drawImage(sprite, px - drawW * 0.5, py - drawH + 3 * scale, drawW, drawH);

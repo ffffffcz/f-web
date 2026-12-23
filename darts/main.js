@@ -124,6 +124,8 @@ const state = {
     lastClientY: 0,
     baseNx: 0,
     baseNy: 0,
+    targetBaseNx: 0,
+    targetBaseNy: 0,
     driftedNx: 0,
     driftedNy: 0,
     squinting: false,
@@ -268,22 +270,34 @@ function initDailyRound(index, alreadyCompleted = false, playDrinkAnim = false) 
 
   const newBeerCount = index + 1;
   const lvl = getBeerLevel(newBeerCount);
+  sound.setDrunkLevel(lvl.drunkAudio || 0);
 
   if (playDrinkAnim && !alreadyCompleted && newBeerCount > 1) {
-    sound.playDrink();
-    haptics.drink();
-    const crowdNote =
-      game.crowdStage === 2
+    const isShot = Boolean(lvl.isShot);
+    if (isShot) {
+      sound.playShotSlam();
+      haptics.shotSlam();
+    } else {
+      sound.playDrink();
+      haptics.drink();
+    }
+    const crowdNote = isShot
+      ? 'Shots hit fast — crowd is rowdy!'
+      : game.crowdStage === 2
         ? 'Bar is packed — Last Call!'
         : game.crowdStage === 1 && index === 2
           ? 'Bar is filling up…'
           : 'Down the hatch';
     showCallout(lvl.toast, crowdNote, 'brass');
-    renderer.triggerDrinkAnimation(newBeerCount, () => {
-      scheduleNextHiccup(performance.now());
-      syncBoardVisuals();
-      renderAllUI();
-    });
+    renderer.triggerDrinkAnimation(
+      newBeerCount,
+      () => {
+        scheduleNextHiccup(performance.now());
+        syncBoardVisuals();
+        renderAllUI();
+      },
+      isShot
+    );
   } else {
     renderer.setBeerCount(newBeerCount);
     scheduleNextHiccup(performance.now());
@@ -326,8 +340,10 @@ function syncBoardVisuals() {
 
   // Free Play 501
   const beer = state.free.beerCount;
+  const lvl = getBeerLevel(beer);
   renderer.setCrowdStage(beer >= 5 ? 2 : beer >= 3 ? 1 : 0);
   sound.setCrowdLevel(0.16 + (beer - 1) * 0.19);
+  sound.setDrunkLevel(lvl.drunkAudio || 0);
   if (!state.free.won) {
     const dartsLeft = 3 - state.free.visitDarts.length;
     const route = getCheckoutRoute(state.free.score, dartsLeft || 3, state.free.doubleOut);
@@ -779,6 +795,11 @@ function snapThrow() {
       renderer.embeddedDarts.push({ nx: tx, ny: ty, tiltAngle, landTime: now });
       const hit = evaluateHit(tx, ty);
       renderer.triggerHitFlash(hit);
+      if (hit.isBull) {
+        sound.playMonkeyHowl(hit.mult === 2);
+        haptics.bullseye();
+        renderer.triggerBullseyeHowl();
+      }
       if (state.playMode === 'daily') handleDailyDartLanded(hit, null);
       else handleFreeDartLanded(hit);
     },
@@ -829,6 +850,8 @@ canvas.addEventListener('pointerdown', e => {
     state.input.baseNx = Math.max(-0.55, Math.min(0.55, relX * 0.45));
     state.input.baseNy = Math.max(-0.55, Math.min(0.55, relY * 0.45 - (isTouch ? 0.14 : 0)));
   }
+  state.input.targetBaseNx = state.input.baseNx;
+  state.input.targetBaseNy = state.input.baseNy;
 
   state.input.squinting = true;
   state.input.squintStart = performance.now();
@@ -852,8 +875,8 @@ canvas.addEventListener('pointermove', e => {
 
   const { dnx, dny } = renderer.screenDeltaToBoardDelta(dx, dy);
   const steerGain = state.input.isTouch ? 1.18 : 1.05;
-  state.input.baseNx = Math.max(-1.32, Math.min(1.32, state.input.baseNx + dnx * steerGain));
-  state.input.baseNy = Math.max(-1.32, Math.min(1.32, state.input.baseNy + dny * steerGain));
+  state.input.targetBaseNx = Math.max(-1.32, Math.min(1.32, state.input.targetBaseNx + dnx * steerGain));
+  state.input.targetBaseNy = Math.max(-1.32, Math.min(1.32, state.input.targetBaseNy + dny * steerGain));
 
   if (state.input.isTouch) {
     const rect = canvas.getBoundingClientRect();
@@ -907,9 +930,9 @@ function renderAllUI() {
   modeSwitchBtn.classList.toggle('active', !isDaily);
 
   const lvl = getCurrentBeerLevel();
-  beerTagEl.textContent = `Pint ${lvl.beers} · ${lvl.name}`;
+  beerTagEl.textContent = lvl.badge || `Pint ${lvl.beers} · ${lvl.name}`;
   beerTagEl.classList.toggle('interactive', !isDaily);
-  beerTagEl.title = isDaily ? `Beer ${lvl.beers} of 5` : 'Tap to order another pint';
+  beerTagEl.title = isDaily ? `Drink ${lvl.beers} of 5` : 'Tap to order another round';
 
   const officialDone = Boolean(store.days[todayKey] && store.days[todayKey].completed);
   const allDone = state.daily.results.every(Boolean);
@@ -926,6 +949,7 @@ function renderDailyUI() {
   const dartsUsed = rd.darts.length;
   const dartsLeft = Math.max(0, game.maxDarts - dartsUsed);
   const allComplete = state.daily.results.every(Boolean);
+  const lvl = getCurrentBeerLevel();
 
   const total = state.daily.results.reduce((s, r) => s + (r ? r.points : 0), 0);
   dailyTotalScoreEl.textContent = String(total);
@@ -961,7 +985,7 @@ function renderDailyUI() {
       <span class="obj-right">smash all 3</span>`;
   } else if (game.id === 'lane') {
     metricMainValueEl.textContent = String(rd.totalScore);
-    objectiveLineEl.innerHTML = `<span class="obj-text">Score big · don't hit passing patrons</span><span class="obj-right">${rd.patronsHit} bonks</span>`;
+    objectiveLineEl.innerHTML = `<span class="obj-text">Shots kicked in · dodge passing patrons</span><span class="obj-right">${rd.patronsHit} bonks</span>`;
   } else if (game.id === 'coasters') {
     metricMainValueEl.textContent = String(rd.totalScore);
     objectiveLineEl.innerHTML = `<span class="obj-text">Dodge SIP coasters &amp; passing patrons</span><span class="obj-right">${rd.spills} spills</span>`;
@@ -979,9 +1003,10 @@ function renderDailyUI() {
     rcPips.innerHTML = renderPipsHTML(currentRes.pips);
     rcDetail.textContent = currentRes.detail;
     const nextIdx = state.daily.results.findIndex(r => !r);
+    const nextLvl = nextIdx !== -1 ? getBeerLevel(nextIdx + 1) : null;
     rcNextBtn.textContent = allComplete
       ? 'Summary →'
-      : `Pint ${nextIdx + 1} · ${dailySeries.games[nextIdx].roman} →`;
+      : `${nextLvl.nextLabel} · ${dailySeries.games[nextIdx].roman} →`;
   } else {
     dockPlay.hidden = false;
     roundCompleteCard.hidden = true;
@@ -1010,7 +1035,9 @@ function renderDailyUI() {
     }).join('');
 
     turnStatusEl.textContent = renderer.isDrinking()
-      ? 'Downing another pint…'
+      ? lvl.isShot
+        ? 'Slamming a shot…'
+        : 'Downing another pint…'
       : !state.hasThrownOnce
         ? 'Hold to squint · release to snap'
         : `${dartsLeft} dart${dartsLeft === 1 ? '' : 's'} left`;
@@ -1100,12 +1127,12 @@ function openSummaryModal() {
   summaryTitle.textContent = `${total} / 500`;
   summarySubtitle.textContent =
     total >= 430
-      ? 'Five pints deep and still dead-eyed.'
+      ? 'Four pints & a shot deep — still dead-eyed.'
       : total >= 340
-        ? 'Sharp throwing across five pints.'
+        ? 'Sharp throwing through shots & pints.'
         : total >= 240
           ? 'Solid night at the pub.'
-          : 'Too many pints — try again tomorrow.';
+          : 'Those shots hit hard — try again tomorrow.';
 
   summaryBreakdown.innerHTML = dailySeries.games
     .map((g, i) => {
@@ -1171,15 +1198,25 @@ beerTagEl.addEventListener('click', () => {
   const nextBeer = (state.free.beerCount % 5) + 1;
   state.free.beerCount = nextBeer;
   syncBoardVisuals();
+  const lvl = getBeerLevel(nextBeer);
   if (nextBeer > 1) {
-    sound.playDrink();
-    haptics.drink();
-    const lvl = getBeerLevel(nextBeer);
-    showCallout(lvl.toast, 'Cheers!', 'brass');
-    renderer.triggerDrinkAnimation(nextBeer, () => {
-      scheduleNextHiccup(performance.now());
-      renderAllUI();
-    });
+    const isShot = Boolean(lvl.isShot);
+    if (isShot) {
+      sound.playShotSlam();
+      haptics.shotSlam();
+    } else {
+      sound.playDrink();
+      haptics.drink();
+    }
+    showCallout(lvl.toast, isShot ? 'Bottoms up!' : 'Cheers!', 'brass');
+    renderer.triggerDrinkAnimation(
+      nextBeer,
+      () => {
+        scheduleNextHiccup(performance.now());
+        renderAllUI();
+      },
+      isShot
+    );
   } else {
     haptics.tap();
     renderer.setBeerCount(1);
@@ -1283,14 +1320,27 @@ function tick(now) {
     scheduleNextHiccup(now);
   }
 
+  // Progressive drunken hand inertia: steady 1:1 tracking at Pint 1 -> heavy swimmy drag at Hammered/Plastered!
+  const lag = lvl.aimLag || 0;
+  if (lag <= 0.01) {
+    inp.baseNx = inp.targetBaseNx;
+    inp.baseNy = inp.targetBaseNy;
+  } else {
+    const followSpeed = Math.max(5.5, 24 - lag * 28);
+    const alpha = 1 - Math.exp(-dtSec * followSpeed);
+    inp.baseNx += (inp.targetBaseNx - inp.baseNx) * alpha;
+    inp.baseNy += (inp.targetBaseNy - inp.baseNy) * alpha;
+  }
+
+  // Multi-harmonic lurching drunken sway + stronger hiccup jolt!
   const t = now * 0.001 * lvl.swayFreq + inp.swaySeed;
-  const fatigueAmp = inp.squinting ? inp.fatigue * 0.075 : 0;
-  const swayAmp = lvl.swayAmp + fatigueAmp + renderer.drunkSpike * 0.08;
-  const swayX = (Math.sin(t * 1.45) * 0.62 + Math.cos(t * 2.35) * 0.38) * swayAmp;
-  const swayY = (Math.sin(t * 2.15) * 0.56 + Math.cos(t * 1.2) * 0.44) * swayAmp;
+  const fatigueAmp = inp.squinting ? inp.fatigue * 0.095 : 0;
+  const swayAmp = lvl.swayAmp + fatigueAmp + renderer.drunkSpike * 0.12;
+  const swayX = (Math.sin(t * 1.45) * 0.54 + Math.cos(t * 2.35) * 0.31 + Math.sin(t * 0.62) * 0.24) * swayAmp;
+  const swayY = (Math.sin(t * 2.15) * 0.5 + Math.cos(t * 1.18) * 0.34 + Math.cos(t * 0.58) * 0.24) * swayAmp;
 
   inp.driftedNx = inp.baseNx + swayX;
-  inp.driftedNy = inp.baseNy + swayY - renderer.hiccupOffset * 0.11;
+  inp.driftedNy = inp.baseNy + swayY - renderer.hiccupOffset * 0.19;
 
   if (inp.squinting) {
     const holdSec = (now - inp.squintStart) / 1000;
